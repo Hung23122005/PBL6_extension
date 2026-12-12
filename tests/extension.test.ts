@@ -5,6 +5,13 @@ import { createServer } from 'node:net'
 import { adaptScan, adaptUpig, checkHealth, identifyBackend, modelInfo, request, scanUrl } from '../src/services/api'
 import { SCAN_TIMEOUT_MS } from '../src/types/api'
 import { apiBaseUrl, backendPattern, privateHistoryUrl, sameWebsite, websiteUrl } from '../src/utils/url'
+import { adaptBrandAnalysis } from '../src/utils/brand'
+import { createElement } from 'react'
+import { createRequire } from 'node:module'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { BrandAnalysisView as ExtensionBrandView } from '../src/components/BrandAnalysisView'
+import { BrandAnalysisView as FrontendBrandView } from '../../phishguard-fe/src/components/scanner/BrandAnalysisView'
+import { adaptPrediction, scanWebsite } from '../../phishguard-fe/src/services/api'
 
 // Contract fixture copied from PhishGuard_Backend/tests/test_backend.py.
 // These numbers are test data, never application/demo predictions.
@@ -40,6 +47,9 @@ test('website validation and identity prevent stale URL results', () => {
 test('backend configuration restricts remote transport and generates exact host patterns', () => {
   assert.equal(apiBaseUrl('http://127.0.0.1:8000/'), 'http://127.0.0.1:8000')
   assert.equal(backendPattern('https://api.example.com/base'), 'https://api.example.com/*')
+  assert.equal(apiBaseUrl('http://103.157.205.235:1806/'), 'http://103.157.205.235:1806')
+  assert.equal(backendPattern('http://103.157.205.235:1806'), 'http://103.157.205.235/*')
+  assert.throws(() => apiBaseUrl('http://103.157.205.235:8765'))
   assert.throws(() => apiBaseUrl('http://remote.example'))
   assert.throws(() => apiBaseUrl('https://key@example.com'))
 })
@@ -72,12 +82,14 @@ test('background isolates tab results, serializes scans and persists bounded san
   const onMessage = event(), onUpdated = event(), onRemoved = event(), onActivated = event(), onAlarm = event()
   const area = (data: Record<string, unknown>) => ({ get: async (key: string) => ({ [key]: data[key] }), set: async (patch: object) => Object.assign(data, structuredClone(patch)), remove: async (key: string) => { delete data[key] }, setAccessLevel: async () => {} })
   const originalChrome = globalThis.chrome
+  let offscreenClosed = 0, offscreenCreated = 0
   globalThis.chrome = {
     runtime: { id: 'test', getURL: (path: string) => `chrome-extension://test/${path}`, getContexts: async () => [{}], ContextType: { OFFSCREEN_DOCUMENT: 'OFFSCREEN_DOCUMENT' }, onMessage, sendMessage: async () => {} },
     storage: { local: area(local), session: area(session) },
     action: { setBadgeText: async ({ tabId, text }: { tabId: number; text: string }) => { badges[tabId] = text }, setBadgeBackgroundColor: async () => {} },
     tabs: { get: async (id: number) => { if (!tabs.has(id)) throw new Error('Tab missing'); return tabs.get(id) }, onUpdated, onRemoved, onActivated },
     permissions: { contains: async () => true }, alarms: { create: async () => {}, onAlarm },
+    offscreen: { closeDocument: async () => { offscreenClosed++ }, createDocument: async () => { offscreenCreated++ }, Reason: { WORKERS: 'WORKERS' } },
   } as unknown as typeof chrome
   try {
     await import('../src/background/index')
@@ -87,6 +99,14 @@ test('background isolates tab results, serializes scans and persists bounded san
     assert.equal((await dispatch({ type: 'START_SCAN', tabId: 1, url: tabs.get(1)!.url })).ok, true)
     assert.equal(badges[1], '...'); assert.ok(session.activeJob)
     const firstJob = (session.activeJob as { id: string }).id
+    assert.equal(offscreenClosed, 1)
+    assert.equal(offscreenCreated, 1)
+    await dispatch({ type: 'SCAN_PROGRESS', jobId: firstJob, stage: 'brand_lookup', result: adaptScan(response()) }, true)
+    assert.equal((session['tab:1'] as { stage: string }).stage, 'brand_lookup')
+    assert.equal((session['tab:1'] as { result: { probability: number } }).result.probability, 0.2)
+    assert.equal(Object.hasOwn(local, 'history'), false)
+    await dispatch({ type: 'SCAN_PROGRESS', jobId: 'stale-job', stage: 'capturing' }, true)
+    assert.equal((session['tab:1'] as { stage: string }).stage, 'brand_lookup')
     assert.equal((await dispatch({ type: 'START_SCAN', tabId: 2, url: tabs.get(2)!.url })).ok, false)
     assert.equal((session.activeJob as { id: string }).id, firstJob)
     tabs.set(1, { id: 1, url: 'https://example.com/changed' })
@@ -124,6 +144,89 @@ test('background isolates tab results, serializes scans and persists bounded san
   } finally { globalThis.chrome = originalChrome }
 })
 
+test('offscreen waits for worker readiness and forwards progress without ending the scan', async () => {
+  const originalChrome = globalThis.chrome, originalWorker = globalThis.Worker
+  let listener: ((message: any, sender: any, respond: (reply: unknown) => void) => void) | undefined
+  const messages: any[] = [], workers: FakeWorker[] = []
+  class FakeWorker {
+    onmessage?: (event: { data: unknown }) => void
+    onerror?: () => void
+    onmessageerror?: () => void
+    sent: unknown[] = []
+    terminated = false
+    constructor() { workers.push(this) }
+    postMessage(value: unknown) { this.sent.push(value) }
+    terminate() { this.terminated = true }
+  }
+  globalThis.Worker = FakeWorker as unknown as typeof Worker
+  globalThis.chrome = { runtime: { id: 'test', onMessage: { addListener: (callback: typeof listener) => { listener = callback } },
+    sendMessage: async (message: unknown) => { messages.push(message) } } } as unknown as typeof chrome
+  try {
+    await import('../src/background/offscreen')
+    const job = { id: 'scan-one', tabId: 1, url: 'https://example.org/', apiBase: 'http://localhost', startedAt: Date.now() }
+    listener!({ type: 'RUN_SCAN', target: 'offscreen', job }, { id: 'test' }, () => {})
+    const worker = workers[0]!
+    assert.deepEqual(worker.sent, [{ type: 'PING' }])
+    worker.onmessage!({ data: { type: 'ready' } })
+    assert.deepEqual(worker.sent[1], job)
+    worker.onmessage!({ data: { type: 'progress', jobId: job.id, stage: 'brand_lookup' } })
+    assert.equal(messages[0].type, 'SCAN_PROGRESS')
+    assert.equal(worker.terminated, false)
+    worker.onmessage!({ data: { jobId: job.id, result: adaptScan(response()) } })
+    assert.equal(messages[1].type, 'SCAN_COMPLETE')
+    assert.equal(worker.terminated, true)
+    listener!({ type: 'RUN_SCAN', target: 'offscreen', job }, { id: 'test' }, () => {})
+    workers[1]!.onerror!()
+    assert.match(messages[2].error, /could not load/)
+    assert.equal(workers[1]!.terminated, true)
+  } finally { globalThis.chrome = originalChrome; globalThis.Worker = originalWorker }
+})
+
+test('Custom CNN brand evidence remains separate from the model verdict in both clients', () => {
+  const brand = { status: 'SUSPECTED_IMPERSONATION', brand_name: 'Example',
+    official_domains: ['example.org'], domain_in_official_list: false, is_official_site: true,
+    confidence: 'HIGH', reasoning: 'Reported brand evidence.',
+    sources: ['javascript:alert(1)', 'https://example.org/info?token=secret#fragment'] }
+  const raw = { ...upigResponse('full'), threshold: 0.32, html_status: 'CAPTURED',
+    screenshot_status: 'CAPTURED', brand_analysis: brand }
+  const extension = adaptUpig(raw, 'U-PIG v3 Custom Visual CNN')
+  const frontend = adaptPrediction(raw, 'https://example.org/', 'U-PIG v3 Custom Visual CNN')
+  assert.equal(extension.prediction, 'benign')
+  assert.equal(frontend.prediction, 'BENIGN')
+  assert.deepEqual(frontend.brandAnalysis, extension.brandAnalysis)
+  assert.equal(extension.brandAnalysis?.status, 'SUSPECTED_IMPERSONATION')
+  assert.equal(extension.brandAnalysis?.isOfficialSite, true)
+  assert.equal(extension.brandAnalysis?.domainInOfficialList, false)
+  assert.deepEqual(extension.brandAnalysis?.sources, ['https://example.org/info'])
+  assert.equal(extension.screenshotPath, undefined)
+  assert.equal(frontend.screenshotUrl, undefined)
+  assert.equal(extension.crawl.image, true)
+  assert.equal(extension.threshold, 0.32)
+  assert.equal(frontend.modelName, 'U-PIG v3 Custom Visual CNN')
+  assert.equal(adaptBrandAnalysis(null), undefined)
+  assert.equal(adaptBrandAnalysis({ status: 'invented' }), undefined)
+  assert.equal(adaptUpig({ ...raw, brand_analysis: { status: 'UNAVAILABLE' } }, 'U-PIG').brandAnalysis?.status, 'UNAVAILABLE')
+  assert.equal(adaptUpig(upigResponse(), 'U-PIG').brandAnalysis, undefined)
+})
+
+test('frontend scan uses live Custom CNN metadata and preserves optional brand result', async () => {
+  const original = globalThis.fetch, id = 'b'.repeat(32)
+  try {
+    globalThis.fetch = async (input) => {
+      const path = new URL(String(input), 'http://localhost').pathname.replace(/^\/backend\/upig/, '')
+      if (path === '/api/v1/model') return Response.json({ ready: true, architecture: 'U-PIG v3 Custom Visual CNN', epoch: 8 })
+      if (path === '/api/v1/scans') return Response.json({ scan_id: id, status: 'queued' })
+      return Response.json({ scan_id: id, status: 'completed', result: {
+        ...upigResponse(), brand_analysis: { status: 'UNAVAILABLE' },
+      } })
+    }
+    const result = await scanWebsite('https://example.org/')
+    assert.match(result.modelName, /Custom Visual CNN · epoch 8/)
+    assert.equal(result.brandAnalysis?.status, 'UNAVAILABLE')
+    assert.equal(result.prediction, 'BENIGN')
+  } finally { globalThis.fetch = original }
+})
+
 function upigResponse(mode = 'url', label = 'BENIGN', prob = 0.2) {
   return { prediction: label, phishing_probability: prob, mode, features_used: { url: true, html: ['url_html', 'full'].includes(mode), screenshot: ['url_image', 'full'].includes(mode) }, screenshot_url: null }
 }
@@ -155,7 +258,7 @@ test('API detects declared contracts, polls U-PIG jobs, and preserves CrossPhire
   const upigPaths = { '/api/v1/scans': { post: {} }, '/api/v1/scans/{scan_id}': { get: {} }, '/api/v1/model': { get: {} } }
   try {
     globalThis.fetch = async (input, init) => {
-      const path = new URL(String(input)).pathname
+      const path = new URL(String(input), 'http://localhost').pathname.replace(/^\/backend\/upig/, '')
       if (path === '/openapi.json') return Response.json({ paths: upigPaths })
       if (path === '/api/v1/model') return Response.json({ ready: true, architecture: 'U-PIG', epoch: 8 })
       if (path === '/api/v1/scans') { posts++; assert.equal(init?.method, 'POST'); return Response.json({ scan_id: id, status: 'queued' }) }
@@ -165,18 +268,47 @@ test('API detects declared contracts, polls U-PIG jobs, and preserves CrossPhire
     assert.match(await modelInfo('http://localhost'), /epoch 8/)
     const result = await scanUrl('http://localhost', 'https://example.com/')
     assert.equal(result.mode, 'full'); assert.equal(posts, 1); assert.equal(polls, 1)
-    globalThis.fetch = async (input) => Response.json(new URL(String(input)).pathname === '/openapi.json' ? { paths: { '/scan': { post: {} }, '/model-info': { get: {} } } } : response())
+    globalThis.fetch = async (input) => Response.json(new URL(String(input), 'http://localhost').pathname.replace(/^\/backend\/upig/, '') === '/openapi.json' ? { paths: { '/scan': { post: {} }, '/model-info': { get: {} } } } : response())
     assert.equal((await scanUrl('http://localhost', 'https://example.com/')).mode, 'url_only')
     globalThis.fetch = async () => Response.json({ paths: {} })
     await assert.rejects(identifyBackend('http://localhost'), /Unsupported backend/)
   } finally { globalThis.fetch = original }
 })
+test('both clients deliver the model result while Brand Lookup is still running', async () => {
+  const original = globalThis.fetch, id = 'c'.repeat(32)
+  let polls = 0
+  try {
+    globalThis.fetch = async (input) => {
+      const path = new URL(String(input), 'http://localhost').pathname.replace(/^\/backend\/upig/, '')
+      if (path === '/openapi.json') return Response.json({ paths: { '/api/v1/scans': { post: {} }, '/api/v1/scans/{scan_id}': { get: {} }, '/api/v1/model': { get: {} } } })
+      if (path === '/api/v1/model') return Response.json({ ready: true, architecture: 'U-PIG Custom CNN', epoch: 5 })
+      if (path === '/api/v1/scans') return Response.json({ scan_id: id, status: 'queued', stage: 'queued' })
+      polls++
+      return Response.json({ scan_id: id, status: polls === 1 ? 'running' : 'completed', stage: polls === 1 ? 'brand_lookup' : 'completed',
+        result: { ...upigResponse(), brand_analysis: polls === 1 ? null : { status: 'BRAND_IDENTIFIED', brand_name: 'Example' } } })
+    }
+    let extensionPartial = false
+    const extension = await scanUrl('http://localhost', 'https://example.org/', 10000, (stage, result) => {
+      if (stage === 'brand_lookup') { assert.equal(result?.prediction, 'benign'); extensionPartial = true }
+    })
+    assert.equal(extensionPartial, true)
+    assert.equal(extension.brandAnalysis?.brandName, 'Example')
+    polls = 0
+    let frontendPartial = false
+    const frontend = await scanWebsite('https://example.org/', undefined, (stage, result) => {
+      if (stage.includes('Checking brand')) { assert.equal(result?.prediction, 'BENIGN'); frontendPartial = true }
+    })
+    assert.equal(frontendPartial, true)
+    assert.equal(frontend.brandAnalysis?.brandName, 'Example')
+  } finally { globalThis.fetch = original }
+})
+
 test('U-PIG failed jobs, invalid IDs/statuses and polling deadline stop safely', async () => {
   const original = globalThis.fetch, id = 'a'.repeat(32)
   let job: Record<string, unknown> = {}
   try {
     globalThis.fetch = async (input) => {
-      const path = new URL(String(input)).pathname
+      const path = new URL(String(input), 'http://localhost').pathname.replace(/^\/backend\/upig/, '')
       return Response.json(path === '/openapi.json' ? { paths: { '/api/v1/scans': { post: {} }, '/api/v1/scans/{scan_id}': { get: {} }, '/api/v1/model': { get: {} } } } : path === '/api/v1/model' ? { ready: true, architecture: 'U-PIG', epoch: 8 } : job)
     }
     for (const [value, error] of [[{ scan_id: '../bad', status: 'queued' }, /invalid.*scan ID/], [{ scan_id: id, status: 'failed', error: 'Inference failed' }, /Inference failed/], [{ scan_id: id, status: 'unknown' }, /invalid.*status/]] as const) {
@@ -194,4 +326,74 @@ test('production manifest references built entries with minimal permissions', ()
   assert.equal(manifest.host_permissions.some((host: string) => host.includes('*://*') || host.includes('<all_urls>')), false)
   const background = readFileSync('dist/background.js', 'utf8')
   assert.equal(background.includes('onMessage'), true)
+  assert.equal(existsSync('dist/assets/scan.worker.js'), true)
+})
+
+
+test('extension authenticates protected endpoints while frontend delegates credentials to its proxy', async () => {
+  const originalFetch = globalThis.fetch
+  const storageDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage')
+  const id = 'd'.repeat(32), calls: string[] = []
+  Object.defineProperty(globalThis, 'sessionStorage', { configurable: true, value: { getItem: () => 'test-key' } })
+  try {
+    globalThis.fetch = async (input, init) => {
+      const path = new URL(String(input), 'http://localhost').pathname.replace(/^\/backend\/upig/, '')
+      const headers = new Headers(init?.headers)
+      calls.push(path)
+      assert.equal(headers.get('X-API-Key'), path.startsWith('/api/v1/') && !String(input).startsWith('/backend/upig') ? 'test-key' : null)
+      if (path === '/openapi.json') return Response.json({ paths: { '/api/v1/model': { get: {} }, '/api/v1/scans': { post: {} }, '/api/v1/scans/{scan_id}': { get: {} } } })
+      if (path === '/api/v1/model') return Response.json({ ready: true, architecture: 'U-PIG', epoch: 8 })
+      if (path === '/api/v1/scans') return Response.json({ scan_id: id, status: 'queued' })
+      return Response.json({ scan_id: id, status: 'completed', result: upigResponse() })
+    }
+    await scanUrl('http://103.157.205.235:1806', 'https://example.org/', 10000, undefined, 'test-key')
+    await scanWebsite('https://example.org/')
+    assert.equal(calls.filter(path => path === '/api/v1/model').length, 2)
+    assert.equal(calls.filter(path => path === '/api/v1/scans').length, 2)
+    assert.equal(calls.filter(path => path === '/api/v1/scans/' + id).length, 2)
+    await request('http://103.157.205.235:1806', '/health', {}, 10000, 'test-key')
+  } finally {
+    globalThis.fetch = originalFetch
+    if (storageDescriptor) Object.defineProperty(globalThis, 'sessionStorage', storageDescriptor)
+    else Reflect.deleteProperty(globalThis, 'sessionStorage')
+  }
+})
+
+
+test('brand adapters preserve the cloned backend contract and reject unsafe or oversized logos', () => {
+  const raster = 'data:image/png;base64,iVBORw0KGgo='
+  const raw = { status: 'BRAND_IDENTIFIED', brand_name: 'Example', registered_domain: 'example.com',
+    aliases: ['Example Inc', 'Example Inc', null], official_domains: ['example.org', '.gov.br'],
+    domain_in_official_list: false, is_official_site: true,
+    logos: [{ url: 'https://example.org/logo.png?token=private#x', data_uri: raster, verified: true },
+      { data_uri: 'data:image/svg+xml;base64,AAAA', url: 'javascript:alert(1)' },
+      { data_uri: 'data:image/png;base64,' + 'A'.repeat(180000) }] }
+  const brand = adaptBrandAnalysis(raw)!
+  assert.equal(brand.registeredDomain, 'example.com')
+  assert.deepEqual(brand.aliases, ['Example Inc'])
+  assert.deepEqual(brand.logos, [{ url: 'https://example.org/logo.png', dataUri: raster, verified: true }])
+  assert.deepEqual(adaptPrediction({ ...upigResponse(), brand_analysis: raw }, 'https://example.com/').brandAnalysis, brand)
+  assert.equal(brand.status, 'BRAND_IDENTIFIED')
+  for (const status of ['OFFICIAL_DOMAIN', 'SUSPECTED_IMPERSONATION', 'BRAND_IDENTIFIED', 'UNKNOWN', 'UNAVAILABLE']) {
+    assert.equal(adaptBrandAnalysis({ status })?.status, status)
+  }
+})
+
+test('both brand cards render backend identity, aliases, logos, sources and independent domain evidence', () => {
+  const analysis = adaptBrandAnalysis({ status: 'BRAND_IDENTIFIED', brand_name: 'Example', organization: 'Example Org',
+    registered_domain: 'example.com', aliases: ['Example Inc'], official_domains: ['example.org'],
+    domain_in_official_list: false, is_official_site: true, confidence: 'HIGH',
+    reasoning: '<script>external evidence</script>', sources: ['https://example.org/info'],
+    logos: [{ data_uri: 'data:image/png;base64,iVBORw0KGgo=', verified: true }] })!
+  const frontendRenderer = createRequire(new URL('../../phishguard-fe/package.json', import.meta.url))('react-dom/server') as typeof import('react-dom/server')
+  for (const [view, render] of [[ExtensionBrandView, renderToStaticMarkup], [FrontendBrandView, frontendRenderer.renderToStaticMarkup]] as const) {
+    const html = render(createElement(view, { analysis }))
+    for (const value of ['Example Org', 'example.com', 'Example Inc', 'example.org', 'Verification sources', 'data:image/png;base64,']) assert.ok(html.includes(value), value)
+    assert.ok(html.includes('&lt;script&gt;external evidence&lt;/script&gt;'))
+    assert.ok(html.includes('Matches official domain list</dt><dd>No'))
+    assert.ok(html.includes('Lookup service considers site official</dt><dd>Yes'))
+    assert.ok(render(createElement(view, { pending: true })).includes('Waiting for brand lookup'))
+    assert.ok(render(createElement(view, {})).includes('No brand information was returned'))
+    assert.ok(render(createElement(view, { analysis: adaptBrandAnalysis({ status: 'UNAVAILABLE' }) })).includes('model prediction remains available'))
+  }
 })

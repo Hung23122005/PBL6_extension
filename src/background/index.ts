@@ -19,13 +19,17 @@ async function badge(tabId: number, state?: TabState) {
 }
 async function offscreen() {
   const contexts = await chrome.runtime.getContexts({ contextTypes: [chrome.runtime.ContextType.OFFSCREEN_DOCUMENT] })
-  if (!contexts.length) await chrome.offscreen.createDocument({ url: 'offscreen.html', reasons: [chrome.offscreen.Reason.WORKERS], justification: 'Run AI backend requests and polling in a Web Worker after the popup closes.' })
+  // A previous document may still refer to worker assets removed by a rebuild.
+  // Scans are serialized, so no active scan is interrupted here.
+  if (contexts.length) await chrome.offscreen.closeDocument()
+  await chrome.offscreen.createDocument({ url: 'offscreen.html', reasons: [chrome.offscreen.Reason.WORKERS], justification: 'Run AI backend requests and polling in a Web Worker after the popup closes.' })
 }
 async function finish(message: Extract<Message, { type: 'SCAN_COMPLETE' }>) {
   const { activeJob } = await chrome.storage.session.get('activeJob') as { activeJob?: Job }
   if (!activeJob || activeJob.id !== message.jobId) return
   const settings = await getSettings()
-  const result = message.result
+  const previous = (await chrome.storage.session.get(stateKey(activeJob.tabId)))[stateKey(activeJob.tabId)] as TabState | undefined
+  const result = message.result ?? (previous?.jobId === activeJob.id ? previous.result : undefined)
   const error = message.error || (!result ? 'Scan did not return a result.' : undefined)
   const state: TabState = { url: activeJob.url, apiBase: activeJob.apiBase, jobId: activeJob.id, startedAt: activeJob.startedAt, status: error ? 'error' : 'complete', result, error }
   // Never persist raw response, HTML, screenshot bytes, query parameters or fragments in history.
@@ -66,20 +70,31 @@ async function startScan(tabId: number, raw: string) {
   await badge(tabId, state)
   try {
     await offscreen()
-    await chrome.runtime.sendMessage({ type: 'RUN_SCAN', target: 'offscreen', job } satisfies Message)
+    await chrome.runtime.sendMessage({ type: 'RUN_SCAN', target: 'offscreen', job: { ...job, apiKey: settings.apiKey } } satisfies Message)
   } catch (error) {
     await finish({ type: 'SCAN_COMPLETE', jobId: job.id, error: error instanceof Error ? error.message : 'Could not start scan worker.' })
   }
 }
 async function handle(message: Message): Promise<unknown> {
   switch (message.type) {
+    case 'SCAN_PROGRESS': return serialize(async () => {
+      const { activeJob } = await chrome.storage.session.get('activeJob') as { activeJob?: Job }
+      if (!activeJob || activeJob.id !== message.jobId) return
+      const key = stateKey(activeJob.tabId)
+      const state = (await chrome.storage.session.get(key))[key] as TabState | undefined
+      const tab = await chrome.tabs.get(activeJob.tabId).catch(() => undefined)
+      if (!state || state.jobId !== message.jobId || !sameWebsite(tab?.url, activeJob.url)) return
+      const updated = { ...state, stage: message.stage, result: message.result ?? state.result }
+      await chrome.storage.session.set({ [key]: updated })
+      if (updated.result) await badge(activeJob.tabId, { ...updated, status: 'complete' })
+    })
     case 'START_SCAN': return serialize(() => startScan(message.tabId, message.url))
     case 'SCAN_COMPLETE': return serialize(() => finish(message))
     case 'HEALTH': return checkHealth((await getSettings()).apiBase)
-    case 'MODEL_INFO': return modelInfo((await getSettings()).apiBase)
+    case 'MODEL_INFO': { const settings = await getSettings(); return modelInfo(settings.apiBase, undefined, undefined, settings.apiKey) }
     case 'DELETE_HISTORY': return serialize(async () => { await chrome.storage.local.set({ history: message.id ? (await getHistory()).filter((entry) => entry.id !== message.id) : [] }) })
     case 'SAVE_SETTINGS': return serialize(async () => {
-      const settings = { ...message.settings, apiBase: apiBaseUrl(message.settings.apiBase) }
+      const settings = { ...message.settings, apiBase: apiBaseUrl(message.settings.apiBase), apiKey: message.settings.apiKey?.trim() ?? '' }
       const dashboard = new URL(settings.dashboardUrl)
       if (!['http:', 'https:'].includes(dashboard.protocol) || dashboard.username || dashboard.password) throw new Error('Dashboard must be an HTTP(S) URL without credentials.')
       if (!Number.isInteger(settings.historyLimit) || settings.historyLimit < 10 || settings.historyLimit > 500) throw new Error('History limit must be an integer from 10 to 500.')
@@ -91,8 +106,8 @@ async function handle(message: Message): Promise<unknown> {
 }
 chrome.runtime.onMessage.addListener((message: Message, sender, respond) => {
   if (sender.id !== chrome.runtime.id || message?.type === 'RUN_SCAN') return
-  if (message?.type === 'SCAN_COMPLETE' && sender.url !== chrome.runtime.getURL('offscreen.html')) return
-  if (!['START_SCAN', 'SCAN_COMPLETE', 'HEALTH', 'MODEL_INFO', 'DELETE_HISTORY', 'SAVE_SETTINGS'].includes(message?.type)) return
+  if (['SCAN_COMPLETE', 'SCAN_PROGRESS'].includes(message?.type) && sender.url !== chrome.runtime.getURL('offscreen.html')) return
+  if (!['START_SCAN', 'SCAN_COMPLETE', 'SCAN_PROGRESS', 'HEALTH', 'MODEL_INFO', 'DELETE_HISTORY', 'SAVE_SETTINGS'].includes(message?.type)) return
   void handle(message).then((data) => respond({ ok: true, data } satisfies Reply)).catch((error) => respond({ ok: false, error: error instanceof Error ? error.message : 'Extension request failed.' } satisfies Reply))
   return true
 })

@@ -1,9 +1,23 @@
 import type { HistoryEntry, Settings } from '../types/api'
-export const DEFAULT_SETTINGS: Settings = { apiBase: 'http://127.0.0.1:8000', dashboardUrl: 'http://localhost:5173', notifications: false, historyLimit: 100 }
+export const DEFAULT_SETTINGS: Settings = { apiBase: 'http://103.157.205.235:1806', dashboardUrl: 'http://localhost:5173', apiKey: '', notifications: false, historyLimit: 100 }
+let localKey: Promise<string> | undefined
+function getLocalKey(): Promise<string> {
+  return localKey ??= (async () => {
+    try {
+      const response = await fetch(chrome.runtime.getURL('local-config.json'))
+      if (!response.ok) return ''
+      const config = await response.json() as { apiKey?: unknown }
+      return typeof config.apiKey === 'string' ? config.apiKey.trim() : ''
+    } catch { return '' }
+  })()
+}
 export async function getSettings(): Promise<Settings> {
   const { settings } = await chrome.storage.local.get('settings')
-  if (!settings || typeof settings !== 'object' || Array.isArray(settings)) return { ...DEFAULT_SETTINGS }
-  return { ...DEFAULT_SETTINGS, ...settings as Partial<Settings> }
+  if (!settings || typeof settings !== 'object' || Array.isArray(settings)) return { ...DEFAULT_SETTINGS, apiKey: await getLocalKey() }
+  const saved = settings as Partial<Settings>
+  const apiBase = ['http://127.0.0.1:8000', 'http://localhost:8000'].includes(saved.apiBase?.replace(/\/+$/, '') ?? '') ? DEFAULT_SETTINGS.apiBase : saved.apiBase ?? DEFAULT_SETTINGS.apiBase
+  const apiKey = saved.apiKey?.trim() || (apiBase === DEFAULT_SETTINGS.apiBase ? await getLocalKey() : '')
+  return { ...DEFAULT_SETTINGS, ...saved, apiBase, apiKey }
 }
 export async function getHistory(): Promise<HistoryEntry[]> {
   const { history } = await chrome.storage.local.get('history')

@@ -1,11 +1,11 @@
 // Live extension integration test. Uses a disposable Chrome profile and the running backend.
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { existsSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, writeFileSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
-const base = process.env.PHISHGUARD_API_BASE || 'http://127.0.0.1:8000'
+const base = process.env.PHISHGUARD_API_BASE || 'http://103.157.205.235:1806'
 const executable = process.env.CHROME_PATH || 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe'
 assert.ok(existsSync(executable), 'Set CHROME_PATH to a Chrome executable.')
 const profile = mkdtempSync(join(tmpdir(), 'phishguard-live-'))
@@ -90,7 +90,7 @@ async function waitResult(jobId) {
   return waitFor('backend scan completes', async () => {
     const data = await storage('local')
     return data.history?.find((entry) => entry.id === jobId)
-  }, 210000)
+  }, 375000)
 }
 try {
   console.log('Browser', (await call('Browser.getVersion')).product)
@@ -99,11 +99,26 @@ try {
   control = await attach(controlTarget.targetId)
   await waitFor('settings rendered', () => evaluate(control, "Boolean(document.querySelector('.settings'))"))
   passed('Manifest loads and Settings renders')
+  if (process.argv.includes('--worker-smoke')) {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const ready = await evaluate(control, `new Promise((resolve, reject) => {
+        const worker = new Worker(chrome.runtime.getURL('assets/scan.worker.js'), { type: 'module' });
+        const timer = setTimeout(() => { worker.terminate(); reject(new Error('Worker startup timeout')); }, 5000);
+        worker.onmessage = (event) => { clearTimeout(timer); worker.terminate(); resolve(event.data.type); };
+        worker.onerror = (event) => { clearTimeout(timer); worker.terminate(); reject(new Error(event.message || 'Worker load failed')); };
+        worker.postMessage({ type: 'PING' });
+      })`)
+      assert.equal(ready, 'ready')
+    }
+    assert.deepEqual(exceptions, [])
+    passed('Built module worker starts and acknowledges messages in Chrome three times')
+  } else {
   const health = await message({ type: 'HEALTH' })
   assert.equal(health.ok, true, health.error); assert.equal(health.data.modelLoaded, true)
   const model = await message({ type: 'MODEL_INFO' })
   assert.equal(model.ok, true, model.error); passed('Extension connects to live model', model.data)
-  const settings = { apiBase: base, dashboardUrl: 'http://localhost:5173', notifications: false, historyLimit: 10 }
+  const apiKey = process.env.PHISHGUARD_API_KEY || (existsSync('dist/local-config.json') ? JSON.parse(readFileSync('dist/local-config.json', 'utf8')).apiKey : '')
+  const settings = { apiKey, apiBase: base, dashboardUrl: 'http://localhost:5173', notifications: false, historyLimit: 10 }
   assert.equal((await message({ type: 'SAVE_SETTINGS', settings })).ok, true)
   assert.equal((await message({ type: 'SAVE_SETTINGS', settings: { ...settings, historyLimit: 0 } })).ok, false)
   assert.equal((await message({ type: 'SAVE_SETTINGS', settings: { ...settings, apiBase: 'http://remote.example' } })).ok, false)
@@ -140,9 +155,40 @@ try {
   assert.ok(await evaluate(popup.session, 'document.body.innerText.includes(' + JSON.stringify(first.prediction.toUpperCase()) + ')'))
   if (selected.result.screenshotPath) await waitFor('screenshot displays', () => evaluate(popup.session, "Boolean(document.querySelector('img.preview')?.naturalWidth > 0)"))
   passed('Actual verdict, probability, mode, screenshot and badge render')
+  if (selected.result.brandAnalysis) {
+    await waitFor('brand identity card renders', () => evaluate(popup.session, "Boolean(document.querySelector('[aria-label=\"Brand identification\"]'))"))
+    const brand = selected.result.brandAnalysis
+    const rendered = await evaluate(popup.session, "document.querySelector('.brand-analysis').innerText")
+    if (brand.brandName) assert.ok(rendered.includes(brand.brandName))
+    if (brand.registeredDomain) assert.ok(rendered.includes(brand.registeredDomain))
+    for (const alias of brand.aliases) assert.ok(rendered.includes(alias))
+    passed('Live brand name, registered domain and aliases render', brand.status)
+  }
   const shot = await call('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true }, popup.session)
   writeFileSync(join(profile, 'result.png'), Buffer.from(shot.data, 'base64'))
 
+  if (process.argv.includes('--frontend-smoke')) {
+    const feTarget = await call('Target.createTarget', { url: settings.dashboardUrl + '/scanner' })
+    const feSession = await attach(feTarget.targetId)
+    await waitFor('frontend scanner ready', () => evaluate(feSession, "Boolean(document.getElementById('scan-url'))"))
+    await evaluate(feSession, `(() => {
+      const input = document.getElementById('scan-url');
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'https://example.com/');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`)
+    await evaluate(feSession, "document.querySelector('.scan-input-wrap button').click()")
+    const rendered = await waitFor('frontend brand evidence returned', async () => {
+      const text = await evaluate(feSession, "document.querySelector('.brand-analysis')?.innerText")
+      return text?.includes('Verification sources') ? text : undefined
+    }, 360000)
+    assert.ok(rendered.includes(selected.result.brandAnalysis.brandName))
+    assert.ok(rendered.includes(selected.result.brandAnalysis.registeredDomain))
+    for (const alias of selected.result.brandAnalysis.aliases) assert.ok(rendered.includes(alias))
+    assert.equal(await evaluate(feSession, "Boolean(document.querySelector('input[type=password]'))"), false)
+    passed('Frontend scans without a key input and displays live brand identity, aliases and sources')
+    await call('Target.closeTarget', { targetId: feTarget.targetId })
+  }
+  if (!process.argv.includes('--scan-smoke')) {
   // Start again, then navigate away while the real backend is working.
   await evaluate(popup.session, "document.querySelector('.website .button').click()")
   const secondJob = await waitFor('second scan starts', async () => { const job = (await storage()).activeJob; return job?.id !== first.id && job })
@@ -198,6 +244,11 @@ try {
   passed('No unhandled JavaScript exceptions')
   console.log(JSON.stringify({ checks: checks.length, model: model.data, realResult: first, profile, screenshot: join(profile, 'result.png') }, null, 2))
   await call('Target.closeTarget', { targetId: secondWebsite.targetId }).catch(() => {})
+  } else {
+    assert.deepEqual(exceptions, [])
+    console.log(JSON.stringify({ checks: checks.length, model: model.data, prediction: first.prediction, probability: first.probability, mode: first.mode }))
+  }
+  }
 } catch (error) {
   console.error('FAIL', error.stack)
   console.error('Disposable profile:', profile)

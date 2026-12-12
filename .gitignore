@@ -2,3 +2,5 @@ node_modules/
 dist/
 *.zip
 *.log
+
+.env.local

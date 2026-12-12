@@ -6,7 +6,7 @@
   "description": "Scan the current website with your PhishGuard U-PIG or CrossPhire backend.",
   "permissions": ["activeTab", "storage", "offscreen", "alarms"],
   "optional_permissions": ["notifications"],
-  "host_permissions": ["http://127.0.0.1/*", "http://localhost/*"],
+  "host_permissions": ["http://127.0.0.1/*", "http://localhost/*", "http://103.157.205.235/*"],
   "action": { "default_title": "PhishGuard AI", "default_popup": "popup.html", "default_icon": "icons/shield.png" },
   "icons": { "128": "icons/shield.png" },
   "background": { "service_worker": "background.js", "type": "module" },

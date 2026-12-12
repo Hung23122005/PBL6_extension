@@ -9,7 +9,8 @@
     "lint": "oxlint src tests vite.config.ts",
     "build": "npm run typecheck && vite build",
     "test": "tsx --test tests/*.test.ts",
-    "test:browser": "node tests/browser.mjs"
+    "test:browser": "node tests/browser.mjs",
+    "test:worker-browser": "node tests/browser.mjs --worker-smoke"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.4",
