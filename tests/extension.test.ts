@@ -76,19 +76,22 @@ test('HTTP errors, invalid JSON and timeout are actionable', async () => {
 
 test('background isolates tab results, serializes scans and persists bounded sanitized history', async () => {
   const local: Record<string, unknown> = {}, session: Record<string, unknown> = {}, badges: Record<number, string> = {}
-  const tabs = new Map<number, { id: number; url: string }>([[1, { id: 1, url: 'https://example.com/a?token=secret' }], [2, { id: 2, url: 'https://other.example/' }]])
+  const tabs = new Map<number, { id: number; url: string; active?: boolean }>([[1, { id: 1, url: 'https://example.com/a?token=secret' }], [2, { id: 2, url: 'https://other.example/' }]])
   type Listener = (...args: any[]) => any
   const event = () => { const listeners: Listener[] = []; return { addListener: (fn: Listener) => listeners.push(fn), emit: (...args: any[]) => listeners.map((fn) => fn(...args)), listeners } }
   const onMessage = event(), onUpdated = event(), onRemoved = event(), onActivated = event(), onAlarm = event()
   const area = (data: Record<string, unknown>) => ({ get: async (key: string) => ({ [key]: data[key] }), set: async (patch: object) => Object.assign(data, structuredClone(patch)), remove: async (key: string) => { delete data[key] }, setAccessLevel: async () => {} })
   const originalChrome = globalThis.chrome
   let offscreenClosed = 0, offscreenCreated = 0
+  const sent: { type: string; job?: { id: string; auto?: boolean } }[] = [], bars: { tabId: number; args: string[] }[] = [], notices: { title: string; message: string }[] = []
   globalThis.chrome = {
-    runtime: { id: 'test', getURL: (path: string) => `chrome-extension://test/${path}`, getContexts: async () => [{}], ContextType: { OFFSCREEN_DOCUMENT: 'OFFSCREEN_DOCUMENT' }, onMessage, sendMessage: async () => {} },
+    runtime: { id: 'test', getURL: (path: string) => `chrome-extension://test/${path}`, getContexts: async () => [{}], ContextType: { OFFSCREEN_DOCUMENT: 'OFFSCREEN_DOCUMENT' }, onMessage, sendMessage: async (message: { type: string }) => { sent.push(message) } },
     storage: { local: area(local), session: area(session) },
     action: { setBadgeText: async ({ tabId, text }: { tabId: number; text: string }) => { badges[tabId] = text }, setBadgeBackgroundColor: async () => {} },
     tabs: { get: async (id: number) => { if (!tabs.has(id)) throw new Error('Tab missing'); return tabs.get(id) }, onUpdated, onRemoved, onActivated },
     permissions: { contains: async () => true }, alarms: { create: async () => {}, onAlarm },
+    scripting: { executeScript: async ({ target, args }: { target: { tabId: number }; args: string[] }) => { bars.push({ tabId: target.tabId, args }) } },
+    notifications: { create: async (_id: string, options: { title: string; message: string }) => { notices.push(options) } },
     offscreen: { closeDocument: async () => { offscreenClosed++ }, createDocument: async () => { offscreenCreated++ }, Reason: { WORKERS: 'WORKERS' } },
   } as unknown as typeof chrome
   try {
@@ -136,6 +139,53 @@ test('background isolates tab results, serializes scans and persists bounded san
     onAlarm.emit({ name: 'scan-watchdog' })
     await dispatch({ type: 'DELETE_HISTORY', id: 'not-present' }) // Flush serialized mutation queue.
     assert.equal(session.activeJob, undefined); assert.equal(badges[2], '!')
+    // ---- automatic checks: a page that finished loading in the active tab is scanned by the model only
+    const flush = () => dispatch({ type: 'DELETE_HISTORY', id: 'not-present' })
+    const active = () => session.activeJob as { id: string; tabId: number; auto?: boolean } | undefined
+    const before = (local.history as unknown[]).length
+    assert.deepEqual(bars, [{ tabId: 2, args: ['other.example', '90.0'] }]); assert.equal(notices.length, 1)     // the manual phishing scan above warned too
+    bars.length = 0; notices.length = 0
+    tabs.set(3, { id: 3, url: 'https://shop.example/login?step=1', active: true })
+    onUpdated.emit(3, { status: 'complete' }, tabs.get(3)); await flush()
+    const first = active()!
+    assert.equal(first.auto, true); assert.equal(first.tabId, 3); assert.equal(sent.at(-1)!.job!.auto, true); assert.equal(badges[3], '...')
+    // a page opened elsewhere meanwhile waits; local and private addresses are never sent
+    tabs.set(4, { id: 4, url: 'https://evil.example/', active: true }); tabs.set(6, { id: 6, url: 'http://192.168.1.1/admin', active: true }); tabs.set(7, { id: 7, url: 'https://quiet.example/', active: false })
+    for (const id of [4, 6, 7]) onUpdated.emit(id, { status: 'complete' }, tabs.get(id))
+    await flush()
+    assert.equal(active()!.id, first.id); assert.deepEqual(session.autoQueue, [4])
+    // the user's own scan replaces the automatic check of that tab and asks for the brand too
+    assert.equal((await dispatch({ type: 'START_SCAN', tabId: 3, url: tabs.get(3)!.url })).ok, true)
+    const manual = active()!
+    assert.notEqual(manual.id, first.id); assert.equal(manual.auto, undefined); assert.equal(sent.at(-1)!.job!.auto, undefined)
+    await dispatch({ type: 'SCAN_COMPLETE', jobId: first.id, result: adaptScan(response()) }, true)          // the replaced job is ignored
+    assert.equal(active()!.id, manual.id)
+    await dispatch({ type: 'SCAN_COMPLETE', jobId: manual.id, result: adaptScan(response()) }, true)
+    assert.equal(badges[3], 'OK'); assert.equal((local.history as unknown[]).length, before + 1)
+    // the waiting tab starts next; phishing shows the warning bar and a notification, and is kept in history
+    const queued = active()!
+    assert.equal(queued.tabId, 4); assert.equal(queued.auto, true); assert.equal(session.autoQueue, undefined)
+    await dispatch({ type: 'SCAN_COMPLETE', jobId: queued.id, result: phishing }, true)
+    assert.equal(badges[4], 'WARN'); assert.deepEqual(bars, [{ tabId: 4, args: ['evil.example', '90.0'] }])
+    assert.equal(notices.length, 1); assert.match(notices[0].message, /evil\.example/)
+    assert.equal((local.history as { auto?: boolean; domain: string }[])[0].auto, true); assert.equal((local.history as unknown[]).length, before + 2)
+    // reloading the same page reuses the result: no new scan, the bar again, no second notification
+    onUpdated.emit(4, { status: 'loading' }, tabs.get(4)); onUpdated.emit(4, { status: 'complete' }, tabs.get(4)); await flush()
+    assert.equal(active(), undefined); assert.equal(badges[4], 'WARN'); assert.equal(bars.length, 2); assert.equal(notices.length, 1)
+    // a benign automatic result is not written to history; a failed automatic check stays silent
+    tabs.set(5, { id: 5, url: 'https://fine.example/', active: true })
+    onActivated.emit({ tabId: 5 }); await flush()
+    await dispatch({ type: 'SCAN_COMPLETE', jobId: active()!.id, result: adaptScan(response()) }, true)
+    assert.equal(badges[5], 'OK'); assert.equal((session['tab:5'] as { auto: boolean }).auto, true); assert.equal((local.history as unknown[]).length, before + 2)
+    tabs.set(8, { id: 8, url: 'https://down.example/', active: true })
+    onUpdated.emit(8, { status: 'complete' }, tabs.get(8)); await flush()
+    await dispatch({ type: 'SCAN_COMPLETE', jobId: active()!.id, error: 'Backend unavailable' }, true)
+    assert.equal(badges[8], ''); assert.equal(session['tab:8'], undefined); assert.equal(active(), undefined); assert.equal((local.history as unknown[]).length, before + 2)
+    // switched off in Settings: nothing is sent
+    await dispatch({ type: 'SAVE_SETTINGS', settings: { apiBase: 'http://127.0.0.1:8000', dashboardUrl: 'http://localhost:5173', historyLimit: 100, notifications: false, autoScan: false } })
+    tabs.set(9, { id: 9, url: 'https://later.example/', active: true })
+    onUpdated.emit(9, { status: 'complete' }, tabs.get(9)); await flush()
+    assert.equal(active(), undefined); assert.equal(badges[9], undefined)
     await dispatch({ type: 'SAVE_SETTINGS', settings: { apiBase: 'http://127.0.0.1:8000', dashboardUrl: 'http://localhost:5173', historyLimit: 10, notifications: false } })
     const { saveHistory } = await import('../src/services/storage')
     for (let i = 0; i < 15; i++) await saveHistory({ id: String(i), url: 'https://example.com/', domain: 'example.com', timestamp: new Date().toISOString(), status: 'error' }, 10)
@@ -322,8 +372,9 @@ test('production manifest references built entries with minimal permissions', ()
   const manifest = JSON.parse(readFileSync('dist/manifest.json', 'utf8'))
   assert.equal(manifest.manifest_version, 3)
   for (const file of [manifest.action.default_popup, manifest.background.service_worker, manifest.icons['128'], 'offscreen.html']) assert.equal(existsSync(`dist/${file}`), true, file)
-  assert.equal(manifest.permissions.includes('tabs'), false)
-  assert.equal(manifest.host_permissions.some((host: string) => host.includes('*://*') || host.includes('<all_urls>')), false)
+  // Automatic checks need the address of the page a tab opened and a warning bar on any website.
+  assert.deepEqual([...manifest.permissions].sort(), ['activeTab', 'alarms', 'notifications', 'offscreen', 'scripting', 'storage', 'tabs'])
+  assert.deepEqual(manifest.host_permissions, ['http://*/*', 'https://*/*'])
   const background = readFileSync('dist/background.js', 'utf8')
   assert.equal(background.includes('onMessage'), true)
   assert.equal(existsSync('dist/assets/scan.worker.js'), true)

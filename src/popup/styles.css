@@ -30,3 +30,46 @@
 .brand-empty { display: flex; align-items: flex-start; gap: 8px; color: #a2b8cf; }
 
 .brand-analysis { padding: 17px; font-size: 11px; line-height: 1.7; }.brand-heading h3 { font-size: 16px; }.brand-logo { width: 45px; height: 45px; flex-basis: 45px; }.brand-status,.brand-confidence,.brand-chips span { font-size: 10px; }.brand-group h4 { font-size: 11px; }
+/* BKB check in the brand card (same as the web app) */
+.brand-bkb { display: flex; gap: 10px; align-items: flex-start; margin: 14px 0; padding: 11px 13px; border-radius: 9px; border: 1px solid #30445e; background: #13253a; }
+.brand-bkb svg { flex-shrink: 0; margin-top: 2px; color: #87a6c6; }
+.brand-bkb strong { font-size: 13px; }
+.brand-bkb code { margin-left: 6px; padding: 2px 6px; border-radius: 5px; background: #0c192b; color: #9fc0de; font-size: 11px; }
+.brand-bkb p { margin: 4px 0 0; font-size: 12px; color: #a9bed5; }
+.brand-bkb a { color: #63d7ed; text-decoration: underline; }
+.brand-bkb-known { border-color: #276352; }
+.brand-bkb-known svg { color: #58dfb8; }
+.brand-bkb-new { border-color: #6b5a2c; }
+.brand-bkb-new svg { color: #f2c66d; }
+/* "Giải thích kết quả": the explanation for normal users, as in the web and mobile apps */
+.explain-title{display:flex;gap:8px;align-items:center;color:#6fdcf4}
+.explain-title h3{font-size:15px;color:#f2f8ff}
+.explain-head{display:flex;gap:10px;align-items:flex-start;margin-top:12px}
+.explain-icon{flex:0 0 auto;margin-top:1px;color:#3fd6a5}
+.explain-head h4{margin:0 0 4px;font-size:15px;font-weight:650;color:#3fd6a5}
+.explain-high .explain-icon,.explain-high .explain-head h4{color:#ff7d91}
+.explain-medium .explain-icon,.explain-medium .explain-head h4{color:#f5b84a}
+.explain-head p{color:#c3d5e8;font-size:12.5px;line-height:1.55}
+.explain-block{margin-top:16px}
+.explain-block>h4{margin:0;font-size:13px;font-weight:650;color:#f2f8ff}
+.explain-hint{margin-top:3px;color:#8097b2;font-size:11px}
+.explain-signs,.explain-advice{list-style:none;margin:9px 0 0;padding:0;display:grid;gap:11px}
+.explain-signs li{position:relative;padding-left:18px;font-size:12.5px;color:#f2f8ff}
+.explain-signs li::before{content:"";position:absolute;left:1px;top:5px;width:8px;height:8px;border-radius:50%;background:#5b7088}
+.explain-signs p{margin-top:3px;font-size:12px;line-height:1.5;overflow-wrap:anywhere}
+.explain-seen{color:#8ca2bf}.explain-why{color:#d3e2f2}
+.explain-source{margin-top:5px;font-size:12px;line-height:1.5}
+.explain-source p{margin:0 0 3px;color:#9db3cc}.explain-source p.quoted{font-style:italic}
+.explain-source a{display:inline-flex;gap:5px;align-items:flex-start;color:#4fd3c0;font-weight:600;overflow-wrap:anywhere}
+.explain-source a svg{flex:0 0 auto;margin-top:3px}
+.explain-advice{gap:8px}
+.explain-advice li{display:flex;gap:8px;align-items:flex-start;color:#d3e2f2;font-size:12.5px;line-height:1.5}
+.explain-advice li svg{flex:0 0 auto;margin-top:2px;color:#3fd6a5}
+.explain-advice .explain-harmed svg{color:#ff6b81}.explain-advice .explain-harmed strong{color:#f2f8ff}
+.explain-note{margin-top:11px;color:#8ca2bf;font-size:11.5px;line-height:1.5}
+.explain-panel>.explain-note:first-child{margin-top:0}
+.explain-technical{margin-top:14px;padding-top:11px;border-top:1px solid #1f3046;font-size:12px;color:#b9cde2}
+.explain-technical summary{cursor:pointer;color:#dbe8f6;font-weight:650}
+.explain-technical dl{margin:8px 0 0;display:grid;gap:4px}
+.explain-technical dl div{display:flex;flex-wrap:wrap;gap:4px 12px;justify-content:space-between;padding:5px 0;border-bottom:1px solid #1f3046}
+.explain-technical dt{color:#9db3cc}.explain-technical dd{margin:0;color:#e7f2fd;text-align:right}

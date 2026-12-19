@@ -4,6 +4,7 @@ import { ShieldAlert, ShieldCheck, ImageOff, Layers3 } from 'lucide-react'
 import { MODE_NAMES, type ScanResult } from '../types/api'
 import { getSettings } from '../services/storage'
 import { BrandAnalysisView } from './BrandAnalysisView'
+import { ExplanationView } from './ExplanationView'
 
 export function PredictionResult({ result, apiBase, timestamp, brandPending = false }: { result: ScanResult; apiBase: string; timestamp: number; brandPending?: boolean }) {
   const phishing = result.prediction === 'phishing'
@@ -14,7 +15,7 @@ export function PredictionResult({ result, apiBase, timestamp, brandPending = fa
     setPreview(undefined)
     if (result.screenshotPath) {
       void getSettings().then((settings) => fetch(`${apiBase}${result.screenshotPath}`, { headers: result.screenshotPath?.startsWith('/api/v1/') && settings.apiBase === apiBase && settings.apiKey ? { 'X-API-Key': settings.apiKey } : {}, signal: controller.signal, credentials: 'omit', redirect: 'error', cache: 'no-store' })).then(async (response) => {
-        if (!response.ok || !response.headers.get('content-type')?.startsWith('image/png')) return
+        if (!response.ok || !/^image\/(png|jpeg)/.test(response.headers.get('content-type') ?? '')) return
         const blob = await response.blob()
         if (disposed || blob.size > 6000000) return
         blobUrl = URL.createObjectURL(blob); setPreview(blobUrl)
@@ -30,7 +31,8 @@ export function PredictionResult({ result, apiBase, timestamp, brandPending = fa
       <div className="probability-track" role="meter" aria-label="Model phishing score" aria-valuenow={result.probability * 100} aria-valuemin={0} aria-valuemax={100}><div style={{ width: `${result.probability * 100}%` }} /></div>
       <div className="row metadata"><span>{MODE_NAMES[result.mode]}</span><time>{new Date(timestamp).toLocaleString()}</time></div>
     </section>
-    <BrandAnalysisView analysis={result.brandAnalysis} pending={brandPending} />
+    {result.explanationPath && <ExplanationView apiBase={apiBase} path={result.explanationPath} />}
+    <BrandAnalysisView analysis={result.brandAnalysis} pending={brandPending} skipped={result.brandSkipped} />
     <details className="card analysis" open><summary><Layers3 size={16} /> Analysis details</summary><div className="mode-list">{Object.entries(MODE_NAMES).map(([key, label]) => {
       const mode = result.modes[key as keyof typeof MODE_NAMES]
       return <div className="mode-row" key={key}><span>{label}</span>{mode?.status === 'ok' ? <span className={mode.prediction === 'phishing' ? 'text-danger' : 'text-safe'}>{mode.prediction?.toUpperCase()} <b>{mode.probability !== undefined ? `${formatProbability(mode.probability)}%` : 'Unavailable'}</b></span> : <small>{mode ? mode.status.replaceAll('_', ' ') : 'Not returned'}</small>}</div>

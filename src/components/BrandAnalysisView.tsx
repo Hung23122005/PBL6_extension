@@ -1,6 +1,6 @@
 import * as React from 'react'
-import { Building2, ExternalLink, LoaderCircle } from 'lucide-react'
-import { BRAND_STATUS_LABELS, type BrandAnalysis, type BrandLogo } from '../utils/brand'
+import { Building2, Database, ExternalLink, LoaderCircle } from 'lucide-react'
+import { BRAND_STATUS_LABELS, type BkbCheck, type BrandAnalysis, type BrandLogo } from '../utils/brand'
 
 const descriptions = {
   OFFICIAL_DOMAIN: 'The scanned domain matches the official domains reported for this brand.',
@@ -16,13 +16,22 @@ function BrandLogoView({ logo, name }: { logo?: BrandLogo; name?: string }) {
     ? <img src={source} alt={name ? name + ' logo reported by the lookup service' : 'Reported brand logo'} referrerPolicy="no-referrer" onError={() => setFailed(source)} />
     : <Building2 size={26} aria-label="Brand logo unavailable" />}</div>
 }
-export function BrandAnalysisView({ analysis, pending = false }: { analysis?: BrandAnalysis; pending?: boolean }) {
+const matchedBy = { chatgpt: 'the lookup service', domain: 'same official domain', name: 'same name' }
+/** Whether the brand is in the backend's Brand Knowledge Base (same line as in the web app). */
+function BkbCheckView({ bkb }: { bkb: BkbCheck }) {
+  if (bkb.status === 'UNKNOWN') return null
+  if (bkb.status === 'NOT_IN_BKB') return <div className="brand-bkb brand-bkb-new"><Database size={15} /><div><strong>Not in the BKB yet</strong><p>This brand was sent for review; an admin can add it to the knowledge base.</p></div></div>
+  return <div className="brand-bkb brand-bkb-known"><Database size={15} /><div><strong>In the BKB: {bkb.brandName}</strong>{bkb.brandId && <code>{bkb.brandId}</code>}
+    <p>{bkb.matchedBy ? `Matched by ${matchedBy[bkb.matchedBy]}. ` : ''}{bkb.domainInBkb === true ? "The scanned domain is one of this brand's domains in the BKB." : bkb.domainInBkb === false ? "The scanned domain is not among this brand's domains in the BKB." : ''}</p></div></div>
+}
+export function BrandAnalysisView({ analysis, pending = false, skipped = false }: { analysis?: BrandAnalysis; pending?: boolean; skipped?: boolean }) {
   const status = analysis?.status
   return <section className={`card brand-analysis brand-tone-${status === 'OFFICIAL_DOMAIN' ? 'official' : status === 'SUSPECTED_IMPERSONATION' ? 'suspected' : 'neutral'}`} aria-label="Brand identification" aria-busy={!analysis && pending}>
-    <div className="brand-heading"><BrandLogoView key={analysis?.registeredDomain ?? analysis?.brandName ?? 'empty'} logo={analysis?.logos[0]} name={analysis?.brandName} /><div><span className="eyebrow">BRAND IDENTIFICATION</span><h3>{analysis?.brandName ?? (pending ? 'Checking brand evidence' : 'Brand lookup')}</h3>{analysis?.organization && <p className="brand-organization">{analysis.organization}</p>}</div></div>
-    {!analysis ? <p className="brand-empty">{pending ? <><LoaderCircle size={15} className="spin" /> Waiting for brand lookup. The model result is already shown above.</> : 'No brand information was returned for this scan.'}</p> : <>
+    <div className="brand-heading"><BrandLogoView key={analysis?.registeredDomain ?? analysis?.brandName ?? 'empty'} logo={analysis?.logos[0]} name={analysis?.brandName} /><div><span className="eyebrow">BRAND IDENTIFICATION</span><h3>{analysis?.brandName ?? (pending ? 'Checking brand evidence' : skipped ? 'Brand not identified yet' : 'Brand lookup')}</h3>{analysis?.organization && <p className="brand-organization">{analysis.organization}</p>}</div></div>
+    {!analysis ? <p className="brand-empty">{pending ? <><LoaderCircle size={15} className="spin" /> Waiting for brand lookup. The model result is already shown above.</> : skipped ? 'This page was checked automatically, without a brand lookup. Press “Scan & identify brand” above to find its brand.' : 'No brand information was returned for this scan.'}</p> : <>
       <div className="brand-badges"><span className="brand-status">{BRAND_STATUS_LABELS[analysis.status]}</span>{analysis.confidence && <span className="brand-confidence">Lookup confidence: {analysis.confidence}</span>}</div>
       <p>{descriptions[analysis.status]}</p>
+      {analysis.bkb && <BkbCheckView bkb={analysis.bkb} />}
       {analysis.description && <p>{analysis.description}</p>}
       <dl className="brand-facts">{analysis.registeredDomain && <div><dt>Scanned registered domain</dt><dd>{analysis.registeredDomain}</dd></div>}{analysis.domainInOfficialList !== undefined && <div><dt>Matches official domain list</dt><dd>{analysis.domainInOfficialList ? 'Yes' : 'No'}</dd></div>}{analysis.isOfficialSite !== undefined && <div><dt>Lookup service considers site official</dt><dd>{analysis.isOfficialSite ? 'Yes' : 'No'}</dd></div>}</dl>
       {analysis.aliases.length > 0 && <div className="brand-group"><h4>Also known as</h4><div className="brand-chips">{analysis.aliases.map(alias => <span key={alias}>{alias}</span>)}</div></div>}

@@ -6,6 +6,15 @@ export const BRAND_STATUS_LABELS = {
   UNAVAILABLE: 'Brand lookup unavailable',
 } as const
 export interface BrandLogo { url?: string; dataUri?: string; verified: boolean }
+/** Is the brand in the backend's Brand Knowledge Base? NOT_IN_BKB leaves a proposal for the BKB Review page. */
+export interface BkbCheck {
+  status: 'IN_BKB' | 'NOT_IN_BKB' | 'UNKNOWN'
+  brandId?: string
+  brandName?: string
+  matchedBy?: 'chatgpt' | 'domain' | 'name'
+  domainInBkb?: boolean
+  proposalId?: string
+}
 export interface BrandAnalysis {
   status: keyof typeof BRAND_STATUS_LABELS
   brandName?: string
@@ -20,6 +29,7 @@ export interface BrandAnalysis {
   domainInOfficialList?: boolean
   isOfficialSite?: boolean
   sources: string[]
+  bkb?: BkbCheck
 }
 function text(value: unknown, limit = 2000): string | undefined {
   return typeof value === 'string' ? value.trim().slice(0, limit) || undefined : undefined
@@ -44,6 +54,17 @@ function logo(value: unknown): BrandLogo[] {
   const url = sourceLink(data.url)
   return url || dataUri ? [{ url, dataUri, verified: data.verified === true }] : []
 }
+function bkbCheck(raw: unknown): BkbCheck | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const data = raw as Record<string, unknown>
+  if (data.status !== 'IN_BKB' && data.status !== 'NOT_IN_BKB' && data.status !== 'UNKNOWN') return undefined
+  const matchedBy = data.matched_by
+  return {
+    status: data.status, brandId: text(data.brand_id, 64), brandName: text(data.brand_name, 200),
+    matchedBy: matchedBy === 'chatgpt' || matchedBy === 'domain' || matchedBy === 'name' ? matchedBy : undefined,
+    domainInBkb: typeof data.domain_in_bkb === 'boolean' ? data.domain_in_bkb : undefined, proposalId: text(data.proposal_id, 40),
+  }
+}
 export function adaptBrandAnalysis(raw: unknown): BrandAnalysis | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
   const data = raw as Record<string, unknown>
@@ -60,5 +81,6 @@ export function adaptBrandAnalysis(raw: unknown): BrandAnalysis | undefined {
     isOfficialSite: typeof data.is_official_site === 'boolean' ? data.is_official_site : undefined,
     officialDomains: Array.isArray(data.official_domains) ? data.official_domains.slice(0, 20).flatMap((item) => text(item, 253) ?? []) : [],
     sources: Array.isArray(data.sources) ? data.sources.slice(0, 20).flatMap((item) => sourceLink(item) ?? []) : [],
+    bkb: bkbCheck(data.bkb),
   }
 }

@@ -29,14 +29,20 @@ export interface ScanResult {
   threshold?: number
   htmlStatus?: string
   screenshotStatus?: string
+  /** U-PIG scan id and the route of its Vietnamese explanation (kept by the backend for an hour). */
+  scanId?: string
+  explanationPath?: string
+  /** Automatic scans ask for the model result only: the brand is looked up when the user presses Scan. */
+  brandSkipped?: boolean
 }
 export interface Health { status: string; modelLoaded: boolean; message?: string }
-export interface Settings { apiBase: string; apiKey?: string; dashboardUrl: string; notifications: boolean; historyLimit: number }
-export interface Job { apiKey?: string; id: string; tabId: number; url: string; apiBase: string; startedAt: number }
-export interface TabState { url: string; apiBase: string; jobId: string; startedAt: number; status: 'scanning' | 'complete' | 'error'; result?: ScanResult; stage?: ScanStage; error?: string }
+export interface Settings { apiBase: string; apiKey?: string; dashboardUrl: string; notifications: boolean; historyLimit: number; autoScan: boolean }
+/** auto: started by the extension when a page opened (model only, no brand lookup). */
+export interface Job { apiKey?: string; id: string; tabId: number; url: string; apiBase: string; startedAt: number; auto?: boolean }
+export interface TabState { url: string; apiBase: string; jobId: string; startedAt: number; status: 'scanning' | 'complete' | 'error'; result?: ScanResult; stage?: ScanStage; error?: string; auto?: boolean; warned?: boolean }
 export interface HistoryEntry {
   id: string; url: string; domain: string; timestamp: string; status: 'complete' | 'error'
-  prediction?: Prediction; probability?: number; model?: string; mode?: Mode; error?: string
+  prediction?: Prediction; probability?: number; model?: string; mode?: Mode; error?: string; auto?: boolean
 }
 export type Message =
   | { type: 'START_SCAN'; tabId: number; url: string }

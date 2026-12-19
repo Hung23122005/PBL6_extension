@@ -1,5 +1,6 @@
 import { MODE_NAMES, SCAN_TIMEOUT_MS, SCAN_STAGES, type ScanStage, type Backend, type Health, type Mode, type ModeResult, type Prediction, type ScanResult } from '../types/api'
 import { adaptBrandAnalysis } from '../utils/brand'
+import { adaptExplanation, type ExplanationState } from '../utils/explanation'
 
 function object(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Backend returned an invalid JSON object.')
@@ -84,7 +85,7 @@ export async function modelInfo(base: string, backend?: Backend, signal?: AbortS
   if (!text(data.name) || !text(data.checkpoint)) throw new Error('Invalid model information response.')
   return `${data.name} · ${data.checkpoint}`
 }
-export function adaptUpig(raw: unknown, model: string): ScanResult {
+export function adaptUpig(raw: unknown, model: string, scanId?: string): ScanResult {
   const data = object(raw), features = object(data.features_used)
   const mode = data.mode === 'url' ? 'url_only' : data.mode
   if (typeof mode !== 'string' || !Object.hasOwn(MODE_NAMES, mode)) throw new Error('Backend returned an unknown U-PIG inference mode.')
@@ -92,7 +93,7 @@ export function adaptUpig(raw: unknown, model: string): ScanResult {
   if (features.url !== true || features.html !== html || features.screenshot !== image) throw new Error('U-PIG inference mode does not match its evidence.')
   if (data.prediction !== 'BENIGN' && data.prediction !== 'PHISHING') throw new Error('Backend returned an invalid U-PIG prediction.')
   const label = prediction(data.prediction.toLowerCase()), prob = probability(data.phishing_probability)
-  const path = text(data.screenshot_url)
+  const path = text(data.screenshot_url), explanation = text(data.explanation_url)
   // U-PIG returns one selected mode only: never manufacture per-mode scores.
   return { prediction: label, probability: prob, mode: mode as Mode, model,
     brandAnalysis: adaptBrandAnalysis(data.brand_analysis),
@@ -100,26 +101,42 @@ export function adaptUpig(raw: unknown, model: string): ScanResult {
     htmlStatus: text(data.html_status), screenshotStatus: text(data.screenshot_status),
     modes: { [mode]: { status: 'ok', prediction: label, probability: prob } }, warning: text(data.warning),
     crawl: { status: html || image ? 'ok' : 'failed', html, image, error: !html && !image ? text(data.warning) ?? 'No usable HTML or image; URL-only inference.' : undefined },
-    screenshotPath: path && /^\/api\/v1\/screenshots\/[a-f0-9]{32}$/.test(path) ? path : undefined,
+    screenshotPath: path && /^\/api\/v1\/(screenshots\/[a-f0-9]{32}|scans\/[a-f0-9]{32}\/screenshot)$/.test(path) ? path : undefined,
+    scanId, explanationPath: explanation && /^\/api\/v1\/scans\/[a-f0-9]{32}\/explanation$/.test(explanation) ? explanation : undefined,
+    brandSkipped: data.brand_lookup_skipped === true || undefined,
   }
 }
-export async function scanUrl(base: string, url: string, timeout = SCAN_TIMEOUT_MS, onProgress?: (stage: ScanStage, result?: ScanResult) => void, apiKey = ''): Promise<ScanResult> {
+/** The scan's Vietnamese explanation; 'expired' when the backend no longer has the scan. */
+export async function getExplanation(base: string, path: string, apiKey = '', signal?: AbortSignal): Promise<ExplanationState> {
+  if (!/^\/api\/v1\/scans\/[a-f0-9]{32}\/explanation$/.test(path)) return { status: 'unavailable' }
+  const headers = new Headers()
+  if (apiKey.trim()) headers.set('X-API-Key', apiKey.trim())
+  const response = await fetch(`${base}${path}`, { headers, credentials: 'omit', redirect: 'error', cache: 'no-store', signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(20000)]) : AbortSignal.timeout(20000) })
+  if (response.status === 404) return { status: 'expired' }
+  if (!response.ok) throw new Error(`Backend HTTP ${response.status}.`)
+  const data = await response.json() as { status?: unknown; explanation?: unknown; reason?: unknown } | null
+  const status = data?.status === 'queued' || data?.status === 'running' || data?.status === 'completed' ? data.status : 'unavailable'
+  return { status, explanation: adaptExplanation(data?.explanation), reason: typeof data?.reason === 'string' ? data.reason.slice(0, 300) : undefined }
+}
+export async function scanUrl(base: string, url: string, timeout = SCAN_TIMEOUT_MS, onProgress?: (stage: ScanStage, result?: ScanResult) => void, apiKey = '', options: { brandLookup?: boolean } = {}): Promise<ScanResult> {
   const signal = AbortSignal.timeout(timeout)
   const backend = await identifyBackend(base, signal)
   if (backend === 'crossphire') return adaptScan(await request(base, '/scan', { method: 'POST', body: JSON.stringify({ url }), signal }, timeout))
   if (url.length > 2048) throw new Error('U-PIG accepts website URLs up to 2048 characters.')
   const model = await modelInfo(base, backend, signal, apiKey)
-  let job = object(await request(base, '/api/v1/scans', { method: 'POST', body: JSON.stringify({ url }), signal }, 10000, apiKey))
+  // explain: the backend also writes the Vietnamese explanation. brand_lookup false: model result only (automatic scans).
+  const body = { url, explain: true, ...(options.brandLookup === false ? { brand_lookup: false } : {}) }
+  let job = object(await request(base, '/api/v1/scans', { method: 'POST', body: JSON.stringify(body), signal }, 10000, apiKey))
   const id = text(job.scan_id)
   if (!id || !/^[a-f0-9]{32}$/.test(id)) throw new Error('Backend returned an invalid U-PIG scan ID.')
   while (true) {
     if (signal.aborted) throw new Error('Scan timed out. The backend may still be processing; retry later.')
     if (job.scan_id !== id) throw new Error('Backend returned a mismatched scan ID.')
-    if (job.status === 'completed') return adaptUpig(job.result, model)
+    if (job.status === 'completed') return adaptUpig(job.result, model, id)
     if (job.status === 'failed') throw new Error(text(job.error) ?? 'U-PIG scan failed.')
     if (job.status !== 'queued' && job.status !== 'running') throw new Error('Backend returned an invalid U-PIG job status.')
     const stage = typeof job.stage === 'string' && Object.hasOwn(SCAN_STAGES, job.stage) ? job.stage as ScanStage : job.status === 'queued' ? 'queued' : 'capturing'
-    onProgress?.(stage, job.result ? adaptUpig(job.result, model) : undefined)
+    onProgress?.(stage, job.result ? adaptUpig(job.result, model, id) : undefined)
     await new Promise<void>((resolve, reject) => {
       const aborted = () => { clearTimeout(timer); reject(new Error('Scan timed out. The backend may still be processing; retry later.')) }
       const timer = setTimeout(() => { signal.removeEventListener('abort', aborted); resolve() }, 1000)

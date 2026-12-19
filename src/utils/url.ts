@@ -10,6 +10,16 @@ export function websiteUrl(raw: string): string {
 export function sameWebsite(raw: string | undefined, scanned: string): boolean {
   try { return websiteUrl(raw ?? '') === scanned } catch { return false }
 }
+/** The address to check automatically, or undefined: only public websites, never the backend, the dashboard or a local address. */
+export function autoScanUrl(raw: string | undefined, settings: { apiBase: string; dashboardUrl: string }): string | undefined {
+  try {
+    const url = websiteUrl(raw ?? ''), host = new URL(url).hostname
+    if (url.length > 2048 || !host.includes('.') || host.startsWith('[') || host.endsWith('.local') || host.endsWith('.localhost')) return undefined
+    if (/^(0|10|127)\.|^192\.168\.|^169\.254\.|^172\.(1[6-9]|2[0-9]|3[01])\./.test(host)) return undefined
+    for (const own of [settings.apiBase, settings.dashboardUrl]) { try { if (new URL(own).hostname === host) return undefined } catch { /* ignore a bad setting */ } }
+    return url
+  } catch { return undefined }
+}
 export function privateHistoryUrl(raw: string): string {
   const url = new URL(raw)
   url.search = ''; url.hash = ''; url.username = ''; url.password = ''
