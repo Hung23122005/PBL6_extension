@@ -124,7 +124,7 @@ export async function scanUrl(base: string, url: string, timeout = SCAN_TIMEOUT_
   if (backend === 'crossphire') return adaptScan(await request(base, '/scan', { method: 'POST', body: JSON.stringify({ url }), signal }, timeout))
   if (url.length > 2048) throw new Error('U-PIG accepts website URLs up to 2048 characters.')
   const model = await modelInfo(base, backend, signal, apiKey)
-  // explain: the backend also writes the Vietnamese explanation. brand_lookup false: model result only (automatic scans).
+  // explain: the backend also writes the Vietnamese explanation. brand_lookup false: model result only (not used now: every scan also identifies the brand).
   const body = { url, explain: true, ...(options.brandLookup === false ? { brand_lookup: false } : {}) }
   let job = object(await request(base, '/api/v1/scans', { method: 'POST', body: JSON.stringify(body), signal }, 10000, apiKey))
   const id = text(job.scan_id)

@@ -1,5 +1,5 @@
 import type { HistoryEntry, Settings } from '../types/api'
-export const DEFAULT_SETTINGS: Settings = { apiBase: 'http://103.157.205.235:1806', dashboardUrl: 'https://pbl-6-web.vercel.app', apiKey: '', notifications: true, historyLimit: 100, autoScan: true }
+export const DEFAULT_SETTINGS: Settings = { apiBase: 'http://103.157.205.235:1806', dashboardUrl: 'https://pbl-6-web.vercel.app', apiKey: '', notifications: false, historyLimit: 100, autoScan: true }
 let localKey: Promise<string> | undefined
 function getLocalKey(): Promise<string> {
   return localKey ??= (async () => {

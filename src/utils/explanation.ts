@@ -1,6 +1,8 @@
 // The backend's Vietnamese explanation of a scan for normal users (schema upig-explanation-v2), as in the web app:
 // GET /api/v1/scans/{id}/explanation. Its sources (quotes found by the RAG service) follow about a minute later.
-export interface ExplanationSource { title: string; url: string; quote?: string; text?: string }
+/** observed: what the scan saw on this very page for the sign ("Trên trang này: …"), written by the RAG service from
+ *  the XAI evidence, not by its language model; shown under the quote. */
+export interface ExplanationSource { title: string; url: string; quote?: string; text?: string; observed?: string }
 export interface ExplanationSign { id: string; title: string; seen?: string; influence?: 'strong' | 'medium' | 'weak'; why?: string; source?: ExplanationSource }
 export interface UserExplanation {
   label: 'PHISHING' | 'BENIGN'; level: 'high' | 'medium' | 'low'; headline: string; summary: string
@@ -23,7 +25,7 @@ function link(value: unknown): string | undefined {
 function source(raw: unknown): ExplanationSource | undefined {
   const data = obj(raw)
   const title = str(data?.title, 200), url = link(data?.url)
-  return data && title && url ? { title, url, quote: str(data.quote, 1200), text: str(data.text, 1200) } : undefined
+  return data && title && url ? { title, url, quote: str(data.quote, 1200), text: str(data.text, 1200), observed: str(data.observed, 300) } : undefined
 }
 function sign(raw: unknown): ExplanationSign[] {
   const data = obj(raw)

@@ -60,6 +60,7 @@
 .explain-seen{color:#8ca2bf}.explain-why{color:#d3e2f2}
 .explain-source{margin-top:5px;font-size:12px;line-height:1.5}
 .explain-source p{margin:0 0 3px;color:#9db3cc}.explain-source p.quoted{font-style:italic}
+.explain-source p.explain-observed{display:flex;gap:5px;align-items:flex-start;color:#d3e2f2}.explain-source p.explain-observed svg{flex:0 0 auto;margin-top:3px;color:#4fd3c0}
 .explain-source a{display:inline-flex;gap:5px;align-items:flex-start;color:#4fd3c0;font-weight:600;overflow-wrap:anywhere}
 .explain-source a svg{flex:0 0 auto;margin-top:3px}
 .explain-advice{gap:8px}

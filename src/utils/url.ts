@@ -10,14 +10,22 @@ export function websiteUrl(raw: string): string {
 export function sameWebsite(raw: string | undefined, scanned: string): boolean {
   try { return websiteUrl(raw ?? '') === scanned } catch { return false }
 }
-/** The address to check automatically, or undefined: only public websites, never the backend, the dashboard or a local address. */
+/** Search engines (Google, Yahoo, Bing…): their home and result pages only list other sites and are opened all the time. */
+function searchEngine(url: URL): boolean {
+  const host = url.hostname.replace(/^www\./, ''), path = url.pathname
+  if (/^google(\.[a-z]{2,3}){1,2}$/.test(host)) return path === '/' || /^\/(search|webhp|imghp|url|sorry)(\/|$)/.test(path)
+  if (/(^|\.)search\.yahoo\.(com|co\.jp)$/.test(host)) return true
+  if (/^(bing\.com|duckduckgo\.com|coccoc\.com|yandex\.(com|ru)|baidu\.com|search\.brave\.com)$/.test(host)) return path === '/' || /^\/(search|s|html)(\/|$)/.test(path) || url.searchParams.has('q')
+  return false
+}
+/** The address to check automatically, or undefined: only public websites, never a search engine, the backend, the dashboard or a local address. */
 export function autoScanUrl(raw: string | undefined, settings: { apiBase: string; dashboardUrl: string }): string | undefined {
   try {
     const url = websiteUrl(raw ?? ''), host = new URL(url).hostname
     if (url.length > 2048 || !host.includes('.') || host.startsWith('[') || host.endsWith('.local') || host.endsWith('.localhost')) return undefined
     if (/^(0|10|127)\.|^192\.168\.|^169\.254\.|^172\.(1[6-9]|2[0-9]|3[01])\./.test(host)) return undefined
     for (const own of [settings.apiBase, settings.dashboardUrl]) { try { if (new URL(own).hostname === host) return undefined } catch { /* ignore a bad setting */ } }
-    return url
+    return searchEngine(new URL(url)) ? undefined : url
   } catch { return undefined }
 }
 export function privateHistoryUrl(raw: string): string {

@@ -36,15 +36,14 @@ Không train hoặc chạy PyTorch trong extension. Khi backend hoặc model ch�
 - Badge riêng từng tab: `...`, `OK`, `WARN`, `!`. Đổi URL sẽ xóa trạng thái, không gắn kết quả cũ vào trang mới.
 - Lịch sử `chrome.storage.local`: URL bỏ query/fragment, domain, prediction, probability, model, mode, timestamp, status; tìm kiếm, lọc, xóa từng bản ghi hoặc toàn bộ; giới hạn 10–500.
 - URL đầy đủ và trạng thái quét chỉ nằm trong `storage.session`; không lưu HTML, ảnh hoặc API key vào lịch sử. Không tự gửi lại lượt quét khi khởi động lại Chrome/reload extension.
-- Auto Scan mặc định bật (tắt được trong Settings): mỗi trang công khai HTTP/HTTPS mở ở tab đang xem được gửi tới backend để mô hình kiểm tra, không tra cứu thương hiệu (`brand_lookup: false`). Nếu kết quả là PHISHING: badge `WARN`, thông báo hệ điều hành và một thanh cảnh báo đỏ chèn vào đầu trang (có nút rời trang / đóng cảnh báo). Không tự chặn/đóng/chuyển hướng website.
-- Nhận diện thương hiệu và đối chiếu BKB chỉ chạy khi người dùng nhấn **Scan & identify brand** trong popup.
+- Auto Scan mặc định bật (tắt được trong Settings): mỗi trang công khai HTTP/HTTPS mở ở tab đang xem được gửi tới backend để quét đầy đủ một lần: mô hình dự đoán và nhận diện thương hiệu, đối chiếu BKB. Nếu kết quả là PHISHING: badge `WARN` và một thanh cảnh báo đỏ chèn vào đầu chính trang đó (không mở cửa sổ thông báo riêng) (có nút rời trang / đóng cảnh báo). Không tự chặn/đóng/chuyển hướng website.
 - Popup có phần **Giải thích kết quả** bằng tiếng Việt (lấy từ `GET /api/v1/scans/{id}/explanation`), bố cục giống web và app.
-- Lượt kiểm tra tự động chỉ ghi vào lịch sử khi kết quả là PHISHING; lỗi của lượt tự động không hiện ra. Kết quả được nhớ 30 phút theo URL để không quét lại khi tải lại trang. Bỏ qua localhost, IP nội bộ, host của backend và dashboard.
+- Lượt kiểm tra tự động chỉ ghi vào lịch sử khi kết quả là PHISHING; lỗi của lượt tự động không hiện ra. Kết quả được nhớ 30 phút theo URL để không quét lại khi tải lại trang. Bỏ qua localhost, IP nội bộ, host của backend và dashboard, và trang tìm kiếm (Google, Yahoo Search, Bing, DuckDuckGo, Cốc Cốc, Yandex, Baidu, Brave Search). Chỉ quét khi trang đã tải xong và đứng yên ở cùng địa chỉ 2,5 giây, nên các bước chuyển hướng trung gian không bị gửi đi.
 - Dashboard mở URL đã cấu hình (mặc định `https://pbl-6-web.vercel.app`); lịch sử extension độc lập với frontend.
 
-Quyền trong manifest: `activeTab`, `storage`, `offscreen`, `alarms`, `tabs`, `scripting`, `notifications` và host `http://*/*`, `https://*/*`. Quyền host rộng là bắt buộc để đọc URL của tab khi quét tự động và chèn thanh cảnh báo vào trang.
+Quyền trong manifest: `activeTab`, `storage`, `offscreen`, `alarms`, `tabs`, `scripting` và host `http://*/*`, `https://*/*`. Quyền host rộng là bắt buộc để đọc URL của tab khi quét tự động và chèn thanh cảnh báo vào trang.
 
-Quyền riêng tư: khi Auto Scan bật, URL của mọi trang công khai bạn mở được gửi tới backend quét. Tắt Auto Scan trong Settings nếu không muốn điều này. Backend cần hỗ trợ trường `brand_lookup` trong `POST /api/v1/scans`; backend cũ bỏ qua trường này và vẫn tra cứu thương hiệu cho cả lượt tự động.
+Quyền riêng tư: khi Auto Scan bật, URL của mọi trang công khai bạn mở được gửi tới backend quét. Tắt Auto Scan trong Settings nếu không muốn điều này. Mỗi lượt tự động cũng gọi dịch vụ tra thương hiệu (ChatGPT) và có thể tạo hồ sơ chờ duyệt BKB.
 
 Enter the U-PIG API key in Settings. It is saved in extension settings and sent only to U-PIG API routes, not scan history. Use an authenticated server proxy for public distribution.
 

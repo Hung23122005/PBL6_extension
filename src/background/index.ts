@@ -1,7 +1,7 @@
 import { formatProbability } from '../utils/probability'
 import { checkHealth, modelInfo } from '../services/api'
 import { getHistory, getSettings, saveHistory } from '../services/storage'
-import { SCAN_TIMEOUT_MS, type Job, type Message, type Reply, type ScanResult, type Settings, type TabState } from '../types/api'
+import { SCAN_TIMEOUT_MS, type Job, type Message, type Reply, type ScanResult, type TabState } from '../types/api'
 import { apiBaseUrl, autoScanUrl, backendPattern, privateHistoryUrl, sameWebsite, websiteUrl } from '../utils/url'
 import { showWarning } from './warning'
 
@@ -51,7 +51,7 @@ async function finish(message: Extract<Message, { type: 'SCAN_COMPLETE' }>) {
   const stored = (await chrome.storage.session.get(stateKey(activeJob.tabId)))[stateKey(activeJob.tabId)] as TabState | undefined
   const shown = Boolean(tab && stored?.jobId === activeJob.id && sameWebsite(tab.url, activeJob.url))
   if (shown) {
-    if (!error && result?.prediction === 'phishing' && !state.warned) { state.warned = true; await warn(activeJob.tabId, activeJob.url, result, settings) }
+    if (!error && result?.prediction === 'phishing' && !state.warned) { state.warned = true; await warn(activeJob.tabId, activeJob.url, result) }
     await chrome.storage.session.set({ [stateKey(activeJob.tabId)]: state })
     await badge(activeJob.tabId, state)
     if (activeJob.auto && result) await remember(activeJob.url, state)
@@ -62,16 +62,10 @@ async function finish(message: Extract<Message, { type: 'SCAN_COMPLETE' }>) {
   await chrome.storage.session.remove('activeJob')
   await nextAutoScan()
 }
-/** Phishing found: a system notification (when enabled) and a red warning bar on the page itself. Never blocks or closes the page. */
-async function warn(tabId: number, url: string, result: ScanResult, settings: Settings) {
+/** Phishing found: a red warning bar on the page itself (no separate notification window). Never blocks or closes the page. */
+async function warn(tabId: number, url: string, result: ScanResult) {
   const host = new URL(url).hostname, score = formatProbability(result.probability)
-  try {
-    if (settings.notifications && await chrome.permissions.contains({ permissions: ['notifications'] })) {
-      await chrome.notifications.create(`warn:${tabId}:${Date.now()}`, { type: 'basic', iconUrl: 'icons/shield.png', priority: 2, requireInteraction: true,
-        title: 'Cảnh báo: trang có dấu hiệu lừa đảo', message: `${host} · điểm lừa đảo ${score}%. Đừng nhập mật khẩu, mã OTP hay thông tin thẻ ở trang này.` })
-    }
-  } catch { /* notifications are optional */ }
-  try { await chrome.scripting.executeScript({ target: { tabId }, func: showWarning, args: [host, score] }) } catch { /* pages the browser protects cannot show the bar; the badge and notification remain */ }
+  try { await chrome.scripting.executeScript({ target: { tabId }, func: showWarning, args: [host, score] }) } catch { /* pages the browser protects cannot show the bar; the badge remains */ }
 }
 /** Forget a job without recording a result (a manual scan replaced it, or an automatic check failed). */
 async function drop(job: Job) {
@@ -96,7 +90,7 @@ async function autoScan(tabId: number) {
   const settings = await getSettings()
   if (!settings.autoScan) return
   const tab = await chrome.tabs.get(tabId).catch(() => undefined)
-  const url = tab?.active ? autoScanUrl(tab.url, settings) : undefined
+  const url = tab?.active && tab.status !== 'loading' ? autoScanUrl(tab.url, settings) : undefined   // never a page that is still loading
   if (!url) return
   const key = stateKey(tabId)
   const state = (await chrome.storage.session.get(key))[key] as TabState | undefined
@@ -106,7 +100,7 @@ async function autoScan(tabId: number) {
     const again: TabState = { ...known.state, warned: true }
     await chrome.storage.session.set({ [key]: again })
     await badge(tabId, again)
-    if (again.result?.prediction === 'phishing') await warn(tabId, url, again.result, { ...settings, notifications: false })   // the bar again, not a second notification
+    if (again.result?.prediction === 'phishing') await warn(tabId, url, again.result)   // the bar again
     return
   }
   const { activeJob } = await chrome.storage.session.get('activeJob') as { activeJob?: Job }
@@ -156,7 +150,7 @@ async function handle(message: Message): Promise<unknown> {
       if (!state || state.jobId !== message.jobId || !sameWebsite(tab?.url, activeJob.url)) return
       const updated: TabState = { ...state, stage: message.stage, result: message.result ?? state.result }
       // The model result arrives before the brand lookup ends: warn right away.
-      if (updated.result?.prediction === 'phishing' && !updated.warned) { updated.warned = true; await warn(activeJob.tabId, activeJob.url, updated.result, await getSettings()) }
+      if (updated.result?.prediction === 'phishing' && !updated.warned) { updated.warned = true; await warn(activeJob.tabId, activeJob.url, updated.result) }
       await chrome.storage.session.set({ [key]: updated })
       if (updated.result) await badge(activeJob.tabId, { ...updated, status: 'complete' })
     })
@@ -171,7 +165,6 @@ async function handle(message: Message): Promise<unknown> {
       if (!['http:', 'https:'].includes(dashboard.protocol) || dashboard.username || dashboard.password) throw new Error('Dashboard must be an HTTP(S) URL without credentials.')
       if (!Number.isInteger(settings.historyLimit) || settings.historyLimit < 10 || settings.historyLimit > 500) throw new Error('History limit must be an integer from 10 to 500.')
       if (!await chrome.permissions.contains({ origins: [backendPattern(settings.apiBase)] })) throw new Error('Add the exact backend host to manifest.json host_permissions, rebuild and reload the extension first.')
-      if (settings.notifications && !await chrome.permissions.contains({ permissions: ['notifications'] })) throw new Error('Notification permission was not granted.')
       await chrome.storage.local.set({ settings, history: (await getHistory()).slice(0, settings.historyLimit) })
     })
   }
@@ -183,23 +176,33 @@ chrome.runtime.onMessage.addListener((message: Message, sender, respond) => {
   void handle(message).then((data) => respond({ ok: true, data } satisfies Reply)).catch((error) => respond({ ok: false, error: error instanceof Error ? error.message : 'Extension request failed.' } satisfies Reply))
   return true
 })
+// A page is checked only after it has stayed loaded, on the same address, for a moment: redirects, pages that
+// reload themselves and addresses passed through on the way to another page are not sent to the backend.
+const SETTLE_MS = (globalThis as { PHISHGUARD_SETTLE_MS?: number }).PHISHGUARD_SETTLE_MS ?? 2500
+const settling = new Map<number, ReturnType<typeof setTimeout>>()
+function unsettle(tabId: number) { clearTimeout(settling.get(tabId)); settling.delete(tabId) }
+function settle(tabId: number) {
+  unsettle(tabId)
+  settling.set(tabId, setTimeout(() => { settling.delete(tabId); void serialize(() => autoScan(tabId).catch(() => undefined)) }, SETTLE_MS))
+}
 async function invalidate(tabId: number) {
   await chrome.storage.session.remove(stateKey(tabId))
   await badge(tabId)
 }
 chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
   if (change.url !== undefined || change.status === 'loading') void serialize(() => invalidate(tabId))
-  // A page finished loading, or a loaded page changed its address without reloading: check it.
-  if (change.status === 'complete' || (change.url !== undefined && tab?.status === 'complete')) void serialize(() => autoScan(tabId).catch(() => undefined))
+  // A page finished loading, or a loaded page changed its address without reloading: check it once it has settled.
+  if (change.status === 'loading') unsettle(tabId)
+  else if (change.status === 'complete' || (change.url !== undefined && tab?.status === 'complete')) settle(tabId)
 })
-chrome.tabs.onRemoved.addListener((tabId) => { void serialize(() => invalidate(tabId)) })
+chrome.tabs.onRemoved.addListener((tabId) => { unsettle(tabId); void serialize(() => invalidate(tabId)) })
 chrome.tabs.onActivated.addListener(({ tabId }) => {
   void serialize(async () => {
     const tab = await chrome.tabs.get(tabId).catch(() => undefined)
     const state = (await chrome.storage.session.get(stateKey(tabId)))[stateKey(tabId)] as TabState | undefined
     if (state && !sameWebsite(tab?.url, state.url)) await invalidate(tabId)
     else await badge(tabId, state)
-    await autoScan(tabId).catch(() => undefined)                     // a page opened in the background is checked when it is looked at
+    settle(tabId)                                                    // a page opened in the background is checked when it is looked at
   })
 })
 chrome.alarms.onAlarm.addListener((alarm) => {
