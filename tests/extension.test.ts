@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { readFileSync, existsSync } from 'node:fs'
 import { createServer } from 'node:net'
-import { adaptScan, adaptUpig, checkHealth, identifyBackend, modelInfo, request, scanUrl } from '../src/services/api'
+import { adaptScan, adaptUpig, checkHealth, identifyBackend, modelInfo, request, scanUrl, scoredModelName, upigModelName } from '../src/services/api'
 import { SCAN_TIMEOUT_MS } from '../src/types/api'
 import { apiBaseUrl, backendPattern, privateHistoryUrl, sameWebsite, websiteUrl } from '../src/utils/url'
 import { adaptBrandAnalysis } from '../src/utils/brand'
@@ -11,7 +11,7 @@ import { createRequire } from 'node:module'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { BrandAnalysisView as ExtensionBrandView } from '../src/components/BrandAnalysisView'
 import { BrandAnalysisView as FrontendBrandView } from '../../phishguard-fe/src/components/scanner/BrandAnalysisView'
-import { adaptPrediction, scanWebsite } from '../../phishguard-fe/src/services/api'
+import { adaptPrediction, scanWebsite, scoredModelName as frontendScoredName, upigModelName as frontendModelName } from '../../phishguard-fe/src/services/api'
 import { adaptExplanation } from '../src/utils/explanation'
 import { adaptExplanation as adaptFrontendExplanation } from '../../phishguard-fe/src/services/explanation'
 
@@ -470,5 +470,29 @@ test('both clients keep what the RAG service observed on the page next to each q
     assert.equal(explanation.adviceSource?.observed, undefined)
     assert.equal(adapt({ ...raw, reasons: [{ id: 'S1', title: 't', source: { ...source, observed: 'x'.repeat(900) } }] })!.reasons[0].source?.observed?.length, 300)
     assert.deepEqual(adapt(JSON.parse(JSON.stringify(explanation))), explanation)       // read back from saved history
+  }
+})
+test('both clients name the model version that scored the scan', () => {
+  const architecture = 'U-PIG v11-HTMLBIASED (the v10 data plus about 2,900 benign pages on free hosting platforms)'
+  for (const [name, scored] of [[upigModelName, scoredModelName], [frontendModelName, frontendScoredName]] as const) {
+    const full = name(architecture, 8)
+    assert.equal(full, 'U-PIG v11-HTMLBIASED · epoch 8')
+    assert.equal(scored('v11', full), full)
+    assert.equal(scored('v1', full), 'U-PIG v1')            // not a prefix match
+    assert.equal(scored('v10', full), 'U-PIG v10')          // the server switched models during the scan
+    assert.equal(scored(undefined, full), full)             // older backends send no result.model
+  }
+  assert.equal(adaptUpig({ ...upigResponse(), model: 'v11' }, 'U-PIG v11-HTMLBIASED · epoch 8').model, 'U-PIG v11-HTMLBIASED · epoch 8')
+  assert.equal(adaptPrediction({ ...upigResponse(), model: 'v11' }, 'https://example.com/', 'U-PIG v11-HTMLBIASED · epoch 8').modelName, 'U-PIG v11-HTMLBIASED · epoch 8')
+})
+test('both clients wait for sources only on a phishing page and keep the whole sign-check line', () => {
+  const value = 'x'.repeat(700)
+  const raw = { label: 'BENIGN', level: 'low', headline: 'h', summary: 's', reasons: [], facts: [], advice: [], advice_source: null, technical: [{ label: 'Kiểm tra lại', value }], notes: [] }
+  for (const adapt of [adaptExplanation, adaptFrontendExplanation]) {
+    for (const sources_status of ['pending', 'unavailable', 'completed']) {
+      assert.equal(adapt({ ...raw, sources_status })!.sourcesStatus, 'completed')
+      assert.equal(adapt({ ...raw, label: 'PHISHING', sources_status })!.sourcesStatus, sources_status)
+    }
+    assert.equal(adapt(raw)!.technical[0].value, value)
   }
 })

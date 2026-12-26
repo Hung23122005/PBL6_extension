@@ -32,12 +32,12 @@ Không train hoặc chạy PyTorch trong extension. Khi backend hoặc model ch�
 ## Chức năng và quyền
 
 - Popup 400px: website hiện tại, skeleton, prediction, xác suất, inference mode, timestamp, ảnh xem trước và cảnh báo phishing.
-- Quét tự động (mặc định bật) và quét thủ công; offscreen document tạo Web Worker để tiếp tục quét khi đóng popup. Timeout toàn lượt 360 giây; watchdog xử lý lượt bị gián đoạn. Chỉ một lượt đồng thời; nhấn trùng không gửi thêm request.
+- Quét tự động (mặc định bật) và quét thủ công; offscreen document tạo Web Worker để tiếp tục quét khi đóng popup. Timeout toàn lượt 420 giây; watchdog xử lý lượt bị gián đoạn. Chỉ một lượt đồng thời; nhấn trùng không gửi thêm request.
 - Badge riêng từng tab: `...`, `OK`, `WARN`, `!`. Đổi URL sẽ xóa trạng thái, không gắn kết quả cũ vào trang mới.
 - Lịch sử `chrome.storage.local`: URL bỏ query/fragment, domain, prediction, probability, model, mode, timestamp, status; tìm kiếm, lọc, xóa từng bản ghi hoặc toàn bộ; giới hạn 10–500.
 - URL đầy đủ và trạng thái quét chỉ nằm trong `storage.session`; không lưu HTML, ảnh hoặc API key vào lịch sử. Không tự gửi lại lượt quét khi khởi động lại Chrome/reload extension.
 - Auto Scan mặc định bật (tắt được trong Settings): mỗi trang công khai HTTP/HTTPS mở ở tab đang xem được gửi tới backend để quét đầy đủ một lần: mô hình dự đoán và nhận diện thương hiệu, đối chiếu BKB. Nếu kết quả là PHISHING: badge `WARN` và một thanh cảnh báo đỏ chèn vào đầu chính trang đó (không mở cửa sổ thông báo riêng) (có nút rời trang / đóng cảnh báo). Không tự chặn/đóng/chuyển hướng website.
-- Popup có phần **Giải thích kết quả** bằng tiếng Việt (lấy từ `GET /api/v1/scans/{id}/explanation`), bố cục giống web và app.
+- Popup có phần **Giải thích kết quả** bằng tiếng Việt (lấy từ `GET /api/v1/scans/{id}/explanation`), bố cục giống web và app. Chỉ trang bị đánh giá PHISHING mới có bước tìm nguồn dẫn chứng; tên model hiển thị theo phiên bản đã chấm lượt quét (`result.model`, ví dụ `v11`).
 - Lượt kiểm tra tự động chỉ ghi vào lịch sử khi kết quả là PHISHING; lỗi của lượt tự động không hiện ra. Kết quả được nhớ 30 phút theo URL để không quét lại khi tải lại trang. Bỏ qua localhost, IP nội bộ, host của backend và dashboard, và trang tìm kiếm (Google, Yahoo Search, Bing, DuckDuckGo, Cốc Cốc, Yandex, Baidu, Brave Search). Chỉ quét khi trang đã tải xong và đứng yên ở cùng địa chỉ 2,5 giây, nên các bước chuyển hướng trung gian không bị gửi đi.
 - Dashboard mở URL đã cấu hình (mặc định `https://pbl-6-web.vercel.app`); lịch sử extension độc lập với frontend.
 
@@ -73,7 +73,7 @@ Source, cấu hình, test và output build là các file cần thiết; không t
 
 ## U-PIG Custom CNN backend
 
-Supports be/upig_phase2_resume_8epoch at http://103.157.205.235:1806. Brand Lookup results are displayed separately from the model verdict; unavailable or disabled lookup does not change that verdict. Allow up to six minutes for capture and optional Brand Lookup. Model architecture comes from backend metadata. This backend captures screenshots for inference but does not return screenshot previews.
+Supports be/upig_phase2_resume_8epoch at http://103.157.205.235:1806. Brand Lookup results are displayed separately from the model verdict; unavailable or disabled lookup does not change that verdict. Allow up to seven minutes for capture, optional Brand Lookup and the LLM check of the signs. Model architecture comes from backend metadata. This backend captures screenshots for inference but does not return screenshot previews.
 
 For the web frontend, set CORS_ORIGINS=http://localhost:5173,http://127.0.0.1:5173 in the backend .env and restart it. Extension scan history and web scan history remain separate; brand lookup payloads are not persisted in history.
 

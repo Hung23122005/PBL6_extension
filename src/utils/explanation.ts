@@ -44,8 +44,10 @@ export function adaptExplanation(raw: unknown): UserExplanation | undefined {
     reasons: items(data.reasons, 12).flatMap(sign), facts: items(data.facts, 8).flatMap(sign),
     advice: items(data.advice, 6).flatMap((item) => str(item, 400) ?? []), ifHarmed: str(data.if_harmed ?? data.ifHarmed, 600),
     adviceSource: source(data.advice_source ?? data.adviceSource),
-    technical: items(data.technical, 30).flatMap((item) => { const row = obj(item); const label = str(row?.label, 200), value = str(row?.value, 300); return label && value ? [{ label, value }] : [] }),
+    technical: items(data.technical, 30).flatMap((item) => { const row = obj(item); const label = str(row?.label, 200), value = str(row?.value, 800); return label && value ? [{ label, value }] : [] }),
     notes: items(data.notes, 5).flatMap((item) => str(item, 400) ?? []),
-    sourcesStatus: status === 'completed' || status === 'unavailable' ? status : 'pending',
+    // Only a page judged PHISHING gets sources: the backend asks the RAG service nothing for a benign one, so there is
+    // nothing to wait for and nothing missing (its status can stay "queued" behind other scans).
+    sourcesStatus: data.label === 'BENIGN' || status === 'completed' ? 'completed' : status === 'unavailable' ? status : 'pending',
   }
 }

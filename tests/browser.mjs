@@ -180,7 +180,7 @@ try {
     const rendered = await waitFor('frontend brand evidence returned', async () => {
       const text = await evaluate(feSession, "document.querySelector('.brand-analysis')?.innerText")
       return text?.includes('Verification sources') ? text : undefined
-    }, 360000)
+    }, 420000)
     assert.ok(rendered.includes(selected.result.brandAnalysis.brandName))
     assert.ok(rendered.includes(selected.result.brandAnalysis.registeredDomain))
     for (const alias of selected.result.brandAnalysis.aliases) assert.ok(rendered.includes(alias))

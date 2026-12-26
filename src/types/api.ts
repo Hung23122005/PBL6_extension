@@ -2,7 +2,8 @@ import type { BrandAnalysis } from '../utils/brand'
 export const MODE_NAMES = { url_only: 'URL-only', url_html: 'URL + HTML', url_image: 'URL + Image', full: 'Full' } as const
 export type Mode = keyof typeof MODE_NAMES
 export type Prediction = 'benign' | 'phishing'
-export const SCAN_TIMEOUT_MS = 360000
+/** Seven minutes: capture, brand lookup, then up to a minute for the backend's LLM check of the signs. */
+export const SCAN_TIMEOUT_MS = 420000
 export type Backend = 'upig' | 'crossphire'
 export const SCAN_STAGES = {
   queued: 'Waiting in the backend queue',

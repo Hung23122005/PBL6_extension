@@ -79,11 +79,20 @@ export async function modelInfo(base: string, backend?: Backend, signal?: AbortS
     const data = object(await request(base, '/api/v1/model', { signal }, 10000, apiKey))
     if (data.ready !== true) throw new Error(text(data.error) ?? 'U-PIG model is not ready.')
     if (!text(data.architecture) || !Number.isInteger(data.epoch)) throw new Error('Invalid U-PIG model metadata.')
-    return `${data.architecture} · epoch ${data.epoch}`
+    return upigModelName(text(data.architecture)!, data.epoch)
   }
   const data = object(await request(base, '/model-info'))
   if (!text(data.name) || !text(data.checkpoint)) throw new Error('Invalid model information response.')
   return `${data.name} · ${data.checkpoint}`
+}
+/** "U-PIG v11-HTMLBIASED · epoch 8": the backend's architecture text goes on with a long note on the training data. */
+export function upigModelName(architecture: string, epoch?: unknown): string {
+  return `${architecture.split(' (')[0].trim()}${Number.isInteger(epoch) ? ` · epoch ${epoch}` : ''}`
+}
+/** result.model is the version that scored this scan ("v11"); it wins when the server changed models in between. */
+export function scoredModelName(key: string | undefined, modelName: string | undefined): string | undefined {
+  if (!key || !/^v\d+$/.test(key)) return key ?? modelName
+  return modelName && new RegExp(`\\b${key}\\b`, 'i').test(modelName) ? modelName : `U-PIG ${key}`
 }
 export function adaptUpig(raw: unknown, model: string, scanId?: string): ScanResult {
   const data = object(raw), features = object(data.features_used)
@@ -95,7 +104,7 @@ export function adaptUpig(raw: unknown, model: string, scanId?: string): ScanRes
   const label = prediction(data.prediction.toLowerCase()), prob = probability(data.phishing_probability)
   const path = text(data.screenshot_url), explanation = text(data.explanation_url)
   // U-PIG returns one selected mode only: never manufacture per-mode scores.
-  return { prediction: label, probability: prob, mode: mode as Mode, model,
+  return { prediction: label, probability: prob, mode: mode as Mode, model: scoredModelName(text(data.model), model) ?? model,
     brandAnalysis: adaptBrandAnalysis(data.brand_analysis),
     threshold: typeof data.threshold === 'number' ? probability(data.threshold) : undefined,
     htmlStatus: text(data.html_status), screenshotStatus: text(data.screenshot_status),
